@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MoneyPrinter - TikTok Comment & Boost Studio</title>
+  <title>MoneyPrinter - TikTok Comment &amp; Boost Studio</title>
   <style>
     * { box-sizing: border-box; font-family: Inter, Segoe UI, Arial, sans-serif; }
     body { margin: 0; background: #0c0f14; color: #e8edf5; }
@@ -26,6 +26,11 @@
     button.warn { background: #3b2614; border-color: #7c4a1d; color: #fdba74; }
     button.danger { background: #3a1720; border-color: #7f2438; color: #fda4af; }
     .wrap { max-width: 1240px; margin: 18px auto; padding: 0 16px 40px; }
+    .banner {
+      display: none; margin: 0 16px; padding: 10px 14px; border-radius: 8px;
+      background: #3a1720; border: 1px solid #7f2438; color: #fda4af; font-size: 13px;
+    }
+    .banner.show { display: block; }
     .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; font-size: 13px; }
     .stat { background: #0f141d; border: 1px solid #20293a; border-radius: 8px; padding: 8px 12px; }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
@@ -71,17 +76,19 @@
       <span class="pill">Apify Mode</span>
     </div>
     <div class="actions">
-      <button type="button" class="warn" id="btnCheckCommentsTop">Check Comments</button>
-      <button type="button" class="primary" id="btnScanKeywordTop">Scan comments for keyword</button>
-      <button type="button" id="btnPause">Pause / Resume</button>
-      <button type="button" id="btnRefresh">Refresh</button>
+      <button type="button" class="warn" id="btnCheckCommentsTop" data-action="checkComments">Check Comments</button>
+      <button type="button" class="primary" id="btnScanKeywordTop" data-action="scanKeyword">Scan comments for keyword</button>
+      <button type="button" id="btnPause" data-action="togglePause">Pause / Resume</button>
+      <button type="button" id="btnRefresh" data-action="refresh">Refresh</button>
     </div>
   </div>
+
+  <div id="banner" class="banner"></div>
 
   <div class="wrap">
     <div class="stats" id="statsBar"></div>
 
-    <div class="tabs">
+    <div class="tabs" id="tabsBar">
       <button type="button" class="tab active" data-tab="jobs">Jobs</button>
       <button type="button" class="tab" data-tab="done">Done</button>
       <button type="button" class="tab" data-tab="failed">Failed</button>
@@ -93,9 +100,9 @@
       <label for="linksInput">TikTok video links (one per line)</label>
       <textarea id="linksInput" placeholder="https://www.tiktok.com/@user/video/1234567890"></textarea>
       <div class="row">
-        <button type="button" class="primary" id="btnSubmitJobs">Send Comments & Queue</button>
-        <button type="button" class="warn" id="btnCheckComments">Check Comments</button>
-        <button type="button" id="btnScanKeyword">Scan comments for keyword</button>
+        <button type="button" class="primary" id="btnSubmitJobs" data-action="submitJobs">Send Comments &amp; Queue</button>
+        <button type="button" class="warn" id="btnCheckComments" data-action="checkComments">Check Comments</button>
+        <button type="button" id="btnScanKeyword" data-action="scanKeyword">Scan comments for keyword</button>
       </div>
       <h3 style="margin-top:18px;">Active Jobs</h3>
       <div id="activeJobs"></div>
@@ -105,15 +112,15 @@
 
     <section id="tab-done" class="panel">
       <div class="row" style="margin-bottom:12px;">
-        <button type="button" class="danger" id="btnClearDone">Clear Done</button>
+        <button type="button" class="danger" id="btnClearDone" data-action="clearDone">Clear Done</button>
       </div>
       <div id="doneJobs"></div>
     </section>
 
     <section id="tab-failed" class="panel">
       <div class="row" style="margin-bottom:12px;">
-        <button type="button" class="primary" id="btnResendFailed">Resend Failed</button>
-        <button type="button" class="danger" id="btnClearFailed">Clear Failed</button>
+        <button type="button" class="primary" id="btnResendFailed" data-action="resendFailed">Resend Failed</button>
+        <button type="button" class="danger" id="btnClearFailed" data-action="clearFailed">Clear Failed</button>
       </div>
       <div id="failedJobs"></div>
     </section>
@@ -125,19 +132,19 @@
     <section id="tab-settings" class="panel">
       <h3>Comment Panel</h3>
       <div class="grid">
-        <div><label>API URL</label><input id="cp_url" /></div>
-        <div><label>API Key</label><input id="cp_key" type="password" /></div>
-        <div><label>Service ID</label><input id="cp_srv" /></div>
+        <div><label>API URL</label><input id="cp_url" autocomplete="off" /></div>
+        <div><label>API Key</label><input id="cp_key" type="password" autocomplete="off" /></div>
+        <div><label>Service ID</label><input id="cp_srv" autocomplete="off" /></div>
       </div>
 
       <h3 style="margin-top:16px;">Like Panel</h3>
       <div class="grid">
-        <div><label>API URL</label><input id="lp_url" /></div>
-        <div><label>API Key</label><input id="lp_key" type="password" /></div>
-        <div><label>Service ID</label><input id="lp_srv" /></div>
+        <div><label>API URL</label><input id="lp_url" autocomplete="off" /></div>
+        <div><label>API Key</label><input id="lp_key" type="password" autocomplete="off" /></div>
+        <div><label>Service ID</label><input id="lp_srv" autocomplete="off" /></div>
       </div>
 
-      <h3 style="margin-top:16px;">Matching & Boost Rules</h3>
+      <h3 style="margin-top:16px;">Matching &amp; Boost Rules</h3>
       <div class="grid">
         <div><label>Likes Min</label><input id="likes_min" type="number" /></div>
         <div><label>Likes Max</label><input id="likes_max" type="number" /></div>
@@ -154,7 +161,7 @@
         </div>
       </div>
 
-      <h3 style="margin-top:16px;">Authors, Titles & Keywords (one per line)</h3>
+      <h3 style="margin-top:16px;">Authors, Titles &amp; Keywords (one per line)</h3>
       <div class="grid">
         <div><label>Authors ({AUTHOR})</label><textarea id="authors" placeholder="Add author name"></textarea></div>
         <div><label>Titles ({TITLE})</label><textarea id="titles" placeholder="Add book or product title"></textarea></div>
@@ -168,7 +175,7 @@
       </div>
 
       <div class="row">
-        <button type="button" class="primary" id="btnSaveConfig">Save Config</button>
+        <button type="button" class="primary" id="btnSaveConfig" data-action="saveConfig">Save Config</button>
       </div>
     </section>
   </div>
@@ -177,26 +184,33 @@
 
   <script>
     (function () {
-      var configHydrated = false;
+      "use strict";
 
-      function toast(msg, isErr) {
-        try {
-          var el = document.createElement("div");
-          el.className = "toast" + (isErr ? " err" : "");
-          el.textContent = msg;
-          document.getElementById("toasts").appendChild(el);
-          setTimeout(function () { el.remove(); }, 4500);
-        } catch (e) {}
-      }
+      var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+      var configHydrated = false;
+      var pollTimer = null;
 
       function escapeHtml(s) {
-        var str = String(s == null ? "" : s);
-        return str
-          .replace(/&/g, "&")
-          .replace(/</g, "<")
-          .replace(/>/g, ">")
-          .replace(/"/g, """)
-          .replace(/'/g, "'");
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return ESC[c]; });
+      }
+
+      function $(id) { return document.getElementById(id); }
+
+      function banner(msg) {
+        var el = $("banner");
+        if (!el) return;
+        el.textContent = msg || "";
+        el.classList.toggle("show", Boolean(msg));
+      }
+
+      function toast(msg, isErr) {
+        var wrap = $("toasts");
+        if (!wrap) return;
+        var el = document.createElement("div");
+        el.className = "toast" + (isErr ? " err" : "");
+        el.textContent = String(msg == null ? "" : msg);
+        wrap.appendChild(el);
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 4500);
       }
 
       function switchTab(name) {
@@ -211,23 +225,24 @@
       }
 
       function linesToList(id) {
-        var el = document.getElementById(id);
+        var el = $(id);
         if (!el) return [];
-        var raw = el.value.split("\n");
-        var out = [];
-        for (var i = 0; i < raw.length; i++) {
-          var t = raw[i].replace(/\r/g, "").trim();
-          if (t) out.push(t);
-        }
-        return out;
+        return el.value.split("\n").map(function (x) { return x.replace(/\r/g, "").trim(); })
+          .filter(function (x) { return x.length > 0; });
       }
 
       async function apiJson(url, options) {
-        var res = await fetch(url, options || {});
+        var res;
+        try {
+          res = await fetch(url, options || {});
+        } catch (e) {
+          throw new Error("Network error: " + url);
+        }
         var text = await res.text();
-        var data = {};
-        try { data = JSON.parse(text); } catch (e) {
-          throw new Error("Invalid JSON (" + res.status + ") from " + url);
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+        if (data === null) {
+          throw new Error("Bad response (" + res.status + ") from " + url + " — " + text.slice(0, 120));
         }
         if (!res.ok || data.ok === false) {
           throw new Error(data.error || ("HTTP " + res.status));
@@ -266,33 +281,40 @@
         );
       }
 
+      function setHtml(id, html) {
+        var el = $(id);
+        if (el && el.innerHTML !== html) el.innerHTML = html;
+      }
+
       function hydrateConfig(cfg) {
         var cp = cfg.comment_panel || {};
         var lp = cfg.like_panel || {};
-        document.getElementById("cp_url").value = cp.api_url || "";
-        document.getElementById("cp_key").value = cp.api_key || "";
-        document.getElementById("cp_srv").value = cp.service_id || "";
-        document.getElementById("lp_url").value = lp.api_url || "";
-        document.getElementById("lp_key").value = lp.api_key || "";
-        document.getElementById("lp_srv").value = lp.service_id || "";
-        document.getElementById("likes_min").value = cfg.likes_min != null ? cfg.likes_min : 300;
-        document.getElementById("likes_max").value = cfg.likes_max != null ? cfg.likes_max : 1100;
-        document.getElementById("moq").value = cfg.moq != null ? cfg.moq : 10;
-        document.getElementById("max_comments_scan").value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
-        document.getElementById("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 300;
-        document.getElementById("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 30;
-        document.getElementById("max_wait_rounds").value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 3;
-        document.getElementById("auto_likes").value = String(Boolean(cfg.auto_likes));
-        document.getElementById("authors").value = (cfg.authors || []).join("\n");
-        document.getElementById("titles").value = (cfg.titles || []).join("\n");
-        document.getElementById("match_keywords").value = (cfg.match_keywords || []).join("\n");
-        document.getElementById("comment_pool").value = (cfg.comment_pool || []).join("\n");
-        document.getElementById("reply_pool").value = (cfg.reply_pool || []).join("\n");
+        $("cp_url").value = cp.api_url || "";
+        $("cp_key").value = cp.api_key || "";
+        $("cp_srv").value = cp.service_id || "";
+        $("lp_url").value = lp.api_url || "";
+        $("lp_key").value = lp.api_key || "";
+        $("lp_srv").value = lp.service_id || "";
+        $("likes_min").value = cfg.likes_min != null ? cfg.likes_min : 300;
+        $("likes_max").value = cfg.likes_max != null ? cfg.likes_max : 1100;
+        $("moq").value = cfg.moq != null ? cfg.moq : 10;
+        $("max_comments_scan").value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
+        $("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 300;
+        $("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 30;
+        $("max_wait_rounds").value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 3;
+        $("auto_likes").value = String(Boolean(cfg.auto_likes));
+        $("authors").value = (cfg.authors || []).join("\n");
+        $("titles").value = (cfg.titles || []).join("\n");
+        $("match_keywords").value = (cfg.match_keywords || []).join("\n");
+        $("comment_pool").value = (cfg.comment_pool || []).join("\n");
+        $("reply_pool").value = (cfg.reply_pool || []).join("\n");
         configHydrated = true;
       }
 
       function renderState(s) {
-        var pill = document.getElementById("pausePill");
+        banner("");
+
+        var pill = $("pausePill");
         pill.textContent = s.paused ? "PAUSED" : "RUNNING";
         pill.classList.toggle("paused", Boolean(s.paused));
 
@@ -301,27 +323,33 @@
         var done = s.done_jobs || [];
         var failed = s.failed_jobs || [];
 
-        document.getElementById("statsBar").innerHTML =
+        setHtml("statsBar",
           '<div class="stat">Active: <b>' + active.length + "</b></div>" +
           '<div class="stat">Pending: <b>' + pending.length + "</b></div>" +
           '<div class="stat">Done: <b>' + done.length + "</b></div>" +
-          '<div class="stat">Failed: <b>' + failed.length + "</b></div>";
+          '<div class="stat">Failed: <b>' + failed.length + "</b></div>");
 
-        document.getElementById("activeJobs").innerHTML = active.length ? active.map(function (j) { return renderJobCard(j, "active"); }).join("") : '<div class="meta">No active jobs</div>';
-        document.getElementById("pendingJobs").innerHTML = pending.length ? pending.map(function (j) { return renderJobCard(j, "pending"); }).join("") : '<div class="meta">Queue empty</div>';
-        document.getElementById("doneJobs").innerHTML = done.length ? done.map(function (j) { return renderJobCard(j, "done"); }).join("") : '<div class="meta">No completed jobs</div>';
-        document.getElementById("failedJobs").innerHTML = failed.length ? failed.map(function (j) { return renderJobCard(j, "failed"); }).join("") : '<div class="meta">No failed jobs</div>';
-        document.getElementById("logsBox").textContent = (s.logs || []).join("\n");
+        setHtml("activeJobs", active.length ? active.map(function (j) { return renderJobCard(j, "active"); }).join("") : '<div class="meta">No active jobs</div>');
+        setHtml("pendingJobs", pending.length ? pending.map(function (j) { return renderJobCard(j, "pending"); }).join("") : '<div class="meta">Queue empty</div>');
+        setHtml("doneJobs", done.length ? done.map(function (j) { return renderJobCard(j, "done"); }).join("") : '<div class="meta">No completed jobs</div>');
+        setHtml("failedJobs", failed.length ? failed.map(function (j) { return renderJobCard(j, "failed"); }).join("") : '<div class="meta">No failed jobs</div>');
+
+        var box = $("logsBox");
+        var txt = (s.logs || []).join("\n");
+        if (box.textContent !== txt) {
+          var atBottom = (box.scrollTop + box.clientHeight) >= (box.scrollHeight - 40);
+          box.textContent = txt;
+          if (atBottom) box.scrollTop = box.scrollHeight;
+        }
 
         if (!configHydrated && s.config) hydrateConfig(s.config);
       }
 
       async function refreshState() {
         try {
-          var s = await apiJson("/api/state");
-          renderState(s);
+          renderState(await apiJson("/api/state"));
         } catch (err) {
-          toast(err.message, true);
+          banner("Can't reach the server: " + err.message);
         }
       }
 
@@ -334,7 +362,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ links: links })
           });
-          document.getElementById("linksInput").value = "";
+          $("linksInput").value = "";
           toast("Added " + d.added + " job(s)");
           refreshState();
         } catch (err) { toast(err.message, true); }
@@ -384,24 +412,24 @@
         var payload = {
           comment_panel: {
             name: "Comment Panel",
-            api_url: document.getElementById("cp_url").value.trim(),
-            api_key: document.getElementById("cp_key").value.trim(),
-            service_id: document.getElementById("cp_srv").value.trim()
+            api_url: $("cp_url").value.trim(),
+            api_key: $("cp_key").value.trim(),
+            service_id: $("cp_srv").value.trim()
           },
           like_panel: {
             name: "Like Panel",
-            api_url: document.getElementById("lp_url").value.trim(),
-            api_key: document.getElementById("lp_key").value.trim(),
-            service_id: document.getElementById("lp_srv").value.trim()
+            api_url: $("lp_url").value.trim(),
+            api_key: $("lp_key").value.trim(),
+            service_id: $("lp_srv").value.trim()
           },
-          likes_min: Number(document.getElementById("likes_min").value || 300),
-          likes_max: Number(document.getElementById("likes_max").value || 1100),
-          moq: Number(document.getElementById("moq").value || 10),
-          max_comments_scan: Number(document.getElementById("max_comments_scan").value || 100),
-          wait_before_check_sec: Number(document.getElementById("wait_before_check_sec").value || 300),
-          recheck_interval_sec: Number(document.getElementById("recheck_interval_sec").value || 30),
-          max_wait_rounds: Number(document.getElementById("max_wait_rounds").value || 3),
-          auto_likes: document.getElementById("auto_likes").value === "true",
+          likes_min: Number($("likes_min").value || 300),
+          likes_max: Number($("likes_max").value || 1100),
+          moq: Number($("moq").value || 10),
+          max_comments_scan: Number($("max_comments_scan").value || 100),
+          wait_before_check_sec: Number($("wait_before_check_sec").value || 300),
+          recheck_interval_sec: Number($("recheck_interval_sec").value || 30),
+          max_wait_rounds: Number($("max_wait_rounds").value || 3),
+          auto_likes: $("auto_likes").value === "true",
           authors: linesToList("authors"),
           titles: linesToList("titles"),
           match_keywords: linesToList("match_keywords"),
@@ -419,26 +447,58 @@
         } catch (err) { toast(err.message, true); }
       }
 
-      var tabs = document.querySelectorAll(".tab");
-      for (var i = 0; i < tabs.length; i++) {
-        tabs[i].addEventListener("click", function () {
-          switchTab(this.getAttribute("data-tab"));
-        });
+      var ACTIONS = {
+        submitJobs: submitJobs,
+        checkComments: checkComments,
+        scanKeyword: scanKeyword,
+        togglePause: togglePause,
+        refresh: refreshState,
+        clearDone: clearDone,
+        clearFailed: clearFailed,
+        resendFailed: resendFailed,
+        saveConfig: saveConfig
+      };
+
+      document.addEventListener("click", function (ev) {
+        var target = ev.target;
+        if (!target || !target.closest) return;
+
+        var tabEl = target.closest("[data-tab]");
+        if (tabEl) { switchTab(tabEl.getAttribute("data-tab")); return; }
+
+        var actEl = target.closest("[data-action]");
+        if (!actEl) return;
+        var fn = ACTIONS[actEl.getAttribute("data-action")];
+        if (!fn) return;
+        ev.preventDefault();
+        fn();
+      });
+
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && ev.target && ev.target.id === "linksInput") {
+          ev.preventDefault();
+          submitJobs();
+        }
+      });
+
+      window.addEventListener("error", function (ev) {
+        banner("Script error: " + (ev.message || "unknown"));
+      });
+      window.addEventListener("unhandledrejection", function (ev) {
+        banner("Request error: " + ((ev.reason && ev.reason.message) || "unknown"));
+      });
+
+      function startPolling() {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(refreshState, 4000);
       }
-      document.getElementById("btnCheckCommentsTop").addEventListener("click", checkComments);
-      document.getElementById("btnCheckComments").addEventListener("click", checkComments);
-      document.getElementById("btnScanKeywordTop").addEventListener("click", scanKeyword);
-      document.getElementById("btnScanKeyword").addEventListener("click", scanKeyword);
-      document.getElementById("btnPause").addEventListener("click", togglePause);
-      document.getElementById("btnRefresh").addEventListener("click", refreshState);
-      document.getElementById("btnSubmitJobs").addEventListener("click", submitJobs);
-      document.getElementById("btnClearDone").addEventListener("click", clearDone);
-      document.getElementById("btnClearFailed").addEventListener("click", clearFailed);
-      document.getElementById("btnResendFailed").addEventListener("click", resendFailed);
-      document.getElementById("btnSaveConfig").addEventListener("click", saveConfig);
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+        else { refreshState(); startPolling(); }
+      });
 
       refreshState();
-      setInterval(refreshState, 5000);
+      startPolling();
     })();
   </script>
 </body>
