@@ -10,15 +10,16 @@ import threading
 import time
 import unicodedata
 
-from flask import Flask, jsonify, render_template, request, Response
+from flask import Flask, jsonify, request, send_file, Response
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 app = Flask(__name__)
+app.config["JSON_SORT_KEYS"] = False
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-STATE_FILE = os.path.join(BASE_DIR, "state.json")
+STATE_FILE = os.environ.get("STATE_FILE", os.path.join(BASE_DIR, "state.json"))
 
 DEFAULT_BATCH_SIZE = 20
 MAX_BATCH_SIZE = 50
@@ -28,6 +29,14 @@ DEFAULT_MAX_COMMENTS_SCAN = 100
 
 APIFY_ACTOR_ID = os.environ.get("APIFY_ACTOR_ID", "clockworks~tiktok-comments-scraper").strip()
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "").strip()
+
+NUMERIC_KEYS = {
+    "wait_before_check_sec", "recheck_interval_sec", "max_wait_rounds", "panel_status_poll_sec",
+    "max_check_window_sec", "batch_size", "moq", "likes_min", "likes_max", "delay_sec",
+    "max_comments_scan",
+}
+BOOL_KEYS = {"auto_likes", "allow_dom_cid_likes", "auto_replies"}
+LIST_KEYS = {"match_keywords", "titles", "authors", "comment_pool", "reply_pool"}
 
 HOMOGLYPH_MAP = str.maketrans({
     "а": "a", "е": "e", "і": "i", "ï": "i", "î": "i", "í": "i",
@@ -279,15 +288,18 @@ def panel_api(url: str, key: str, payload: dict) -> dict:
     return data
 
 
-def refresh_order_status_unlocked(job: dict, cfg: dict) -> str:
+def refresh_order_status(job: dict, cfg: dict) -> str:
+    """Mrežni poziv se radi VAN locka; lock se drži samo za upis rezultata."""
     order_id = str(job.get("order_id") or "").strip()
     cp = cfg.get("comment_panel") or {}
     if not order_id or not cp.get("api_url") or not cp.get("api_key"):
         return str(job.get("order_status") or "")
     res = panel_api(cp["api_url"], cp["api_key"], {"action": "status", "order": order_id})
     status = str(res.get("status") or res.get("order_status") or "Unknown").strip()
-    job["order_status"] = status
-    job["updated_at"] = now_str()
+    with lock:
+        job["order_status"] = status
+        job["updated_at"] = now_str()
+        save_state_unlocked()
     return status
 
 
@@ -333,24 +345,25 @@ def process_job(job: dict):
             add_log(f"Sent comments to {url} (order #{job['order_id']}), waiting for replies", True)
             return
 
-        with lock:
-            try:
-                tops_status = refresh_order_status_unlocked(job, cfg)
-                save_state_unlocked()
-            except Exception:
-                tops_status = str(job.get("order_status") or "")
+        try:
+            tops_status = refresh_order_status(job, cfg)
+        except Exception:
+            tops_status = str(job.get("order_status") or "")
 
         all_comments = fetch_comments_via_apify(url, int(cfg.get("max_comments_scan") or 100))
         add_log(f"Apify scanned {len(all_comments)} comments on {url} (Tops: {tops_status or 'n/a'})")
         matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
         if not matched:
-            job["wait_rounds"] = int(job.get("wait_rounds") or 0) + 1
-            if job["wait_rounds"] >= int(cfg.get("max_wait_rounds") or 3):
-                _move_job(job, "failed_jobs", "failed", f"No keyword comment found after {job['wait_rounds']} Apify checks")
+            rounds = int(job.get("wait_rounds") or 0) + 1
+            if rounds >= int(cfg.get("max_wait_rounds") or 3):
+                with lock:
+                    job["wait_rounds"] = rounds
+                _move_job(job, "failed_jobs", "failed", f"No keyword comment found after {rounds} Apify checks")
             else:
                 with lock:
+                    job["wait_rounds"] = rounds
                     job["next_check_at"] = time.time() + int(cfg.get("recheck_interval_sec") or 30)
-                    job["note"] = f"No keyword match yet (round {job['wait_rounds']})"
+                    job["note"] = f"No keyword match yet (round {rounds})"
                     save_state_unlocked()
             return
 
@@ -381,16 +394,19 @@ def process_job(job: dict):
             param: cid,
             "quantity": qty,
         })
-        job["found_cid"] = cid
-        job["found_username"] = best.get("username", "")
-        job["like_quantity"] = qty
-        job["like_order_id"] = str(like_res.get("order") or "")
+        with lock:
+            job["found_cid"] = cid
+            job["found_username"] = best.get("username", "")
+            job["like_quantity"] = qty
+            job["like_order_id"] = str(like_res.get("order") or "")
         _move_job(job, "done_jobs", "done", f"Liked cid={cid} qty={qty} ({pick_reason}, {qty_reason}) order=#{job['like_order_id']}")
         add_log(f"LIKED {url} cid={cid} qty={qty} ({pick_reason})", True)
     except Exception as exc:
         add_log(f"ERROR on {url}: {exc}", True)
-        job["scan_fails"] = int(job.get("scan_fails") or 0) + 1
-        if job["scan_fails"] >= MAX_SCAN_FAILS:
+        fails = int(job.get("scan_fails") or 0) + 1
+        with lock:
+            job["scan_fails"] = fails
+        if fails >= MAX_SCAN_FAILS:
             _move_job(job, "failed_jobs", "failed", str(exc)[:180])
         else:
             with lock:
@@ -408,7 +424,10 @@ def worker_loop():
             due = [j for j in state["active_jobs"] if now >= float(j.get("next_check_at") or 0)]
             job = due[0] if due else None
         if job:
-            process_job(job)
+            try:
+                process_job(job)
+            except Exception as exc:
+                add_log(f"Worker crash: {exc}", True)
 
 
 threading.Thread(target=worker_loop, daemon=True).start()
@@ -461,17 +480,35 @@ def _enqueue_links(raw_links, extra: dict | None = None) -> int:
     return added
 
 
+@app.after_request
+def _no_cache(resp):
+    if request.path in ("/", "/index.html"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+    return resp
+
+
 @app.route("/favicon.ico")
 def favicon():
     return Response(status=204)
 
 
 @app.route("/")
+@app.route("/index.html")
 def index():
-    try:
-        return render_template("index.html")
-    except Exception as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
+    for candidate in (
+        os.path.join(BASE_DIR, "index.html"),
+        os.path.join(BASE_DIR, "templates", "index.html"),
+    ):
+        if os.path.exists(candidate):
+            return send_file(candidate, mimetype="text/html")
+    return jsonify({"ok": False, "error": "index.html not found next to app.py"}), 500
+
+
+@app.route("/api/health")
+def api_health():
+    with lock:
+        return jsonify({"ok": True, "paused": bool(state.get("paused")), "apify": bool(APIFY_TOKEN)})
 
 
 @app.route("/api/state", methods=["GET"])
@@ -492,9 +529,43 @@ def api_sessions():
 def api_config():
     data = request.get_json(silent=True) or {}
     with lock:
-        for k, v in data.items():
-            if k in state["config"]:
-                state["config"][k] = v
+        cfg = state["config"]
+        for pkey in ("comment_panel", "like_panel", "reply_panel"):
+            incoming = data.get(pkey)
+            if isinstance(incoming, dict):
+                cur = cfg.get(pkey) or {}
+                for field in ("name", "api_url", "api_key", "service_id"):
+                    if field in incoming:
+                        cur[field] = str(incoming.get(field) or "").strip()
+                cfg[pkey] = cur
+        for k in LIST_KEYS:
+            if k in data:
+                v = data[k]
+                if isinstance(v, str):
+                    v = [l.strip() for l in v.splitlines() if l.strip()]
+                elif isinstance(v, list):
+                    v = [str(x).strip() for x in v if str(x).strip()]
+                else:
+                    v = []
+                cfg[k] = v
+        for k in BOOL_KEYS:
+            if k in data:
+                v = data[k]
+                cfg[k] = (v.lower() == "true") if isinstance(v, str) else bool(v)
+        for k in NUMERIC_KEYS:
+            if k in data:
+                try:
+                    cfg[k] = int(float(data[k]))
+                except (TypeError, ValueError):
+                    pass
+        cfg["moq"] = max(MIN_MOQ, min(200, int(cfg.get("moq") or MIN_MOQ)))
+        cfg["batch_size"] = max(1, min(MAX_BATCH_SIZE, int(cfg.get("batch_size") or DEFAULT_BATCH_SIZE)))
+        cfg["likes_min"] = max(10, int(cfg.get("likes_min") or 300))
+        cfg["likes_max"] = max(cfg["likes_min"], int(cfg.get("likes_max") or 1100))
+        cfg["max_comments_scan"] = max(10, min(500, int(cfg.get("max_comments_scan") or 100)))
+        cfg["max_wait_rounds"] = max(1, int(cfg.get("max_wait_rounds") or 3))
+        cfg["recheck_interval_sec"] = max(10, int(cfg.get("recheck_interval_sec") or 30))
+        cfg["wait_before_check_sec"] = max(10, int(cfg.get("wait_before_check_sec") or 300))
         save_state_unlocked()
     add_log("Config updated", True)
     return jsonify({"ok": True, "config": state["config"]})
@@ -513,18 +584,16 @@ def api_submit_jobs():
 def api_check_orders():
     with lock:
         cfg = copy.deepcopy(state["config"])
-        checked = {}
-        errors = []
-        for j in state["active_jobs"]:
-            oid = str(j.get("order_id") or "").strip()
-            if not oid:
-                continue
-            try:
-                st = refresh_order_status_unlocked(j, cfg)
-                checked[oid] = st
-            except Exception as exc:
-                errors.append(f"#{oid}: {exc}")
-        save_state_unlocked()
+        targets = [j for j in state["active_jobs"] if str(j.get("order_id") or "").strip()]
+
+    checked, errors = {}, []
+    for job in targets:
+        oid = str(job.get("order_id") or "").strip()
+        try:
+            checked[oid] = refresh_order_status(job, cfg)
+        except Exception as exc:
+            errors.append(f"#{oid}: {exc}")
+
     add_log(f"Checked Tops status for {len(checked)} order(s)", True)
     return jsonify({"ok": True, "checked": checked, "errors": errors})
 
@@ -547,8 +616,9 @@ def api_scan_now():
 def api_pause():
     with lock:
         state["paused"] = not bool(state.get("paused"))
+        paused = state["paused"]
         save_state_unlocked()
-        return jsonify({"ok": True, "paused": state["paused"]})
+    return jsonify({"ok": True, "paused": paused})
 
 
 @app.route("/api/clear_done", methods=["POST"])
@@ -573,6 +643,7 @@ def api_resend_failed():
     with lock:
         failed = list(state.get("failed_jobs") or [])
         state["failed_jobs"] = []
+        save_state_unlocked()
         links = [j.get("url") for j in failed if j.get("url")]
     added = _enqueue_links(links)
     return jsonify({"ok": True, "requeued": added})
@@ -586,4 +657,4 @@ def handle_any_error(exc):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5050))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
