@@ -28,6 +28,10 @@ MIN_MOQ = 10
 DEFAULT_MAX_COMMENTS_SCAN = 100
 
 CANCEL_STATES = ("cancel", "cancelled", "canceled", "fail", "failed", "error", "refund")
+FUNDS_HINTS = (
+    "not enough funds", "insufficient funds", "not enough balance", "insufficient balance",
+    "low balance", "no funds", "not enough money", "balance is not enough", "no balance",
+)
 
 APIFY_ACTOR_ID = os.environ.get("APIFY_ACTOR_ID", "clockworks~tiktok-comments-scraper").strip()
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "").strip()
@@ -66,6 +70,9 @@ HTTP.mount("http://", _adapter)
 
 DEFAULT_STATE = {
     "paused": False,
+    "alert": "",
+    "alert_at": "",
+    "stats": {"day": "", "done": 0, "failed": 0},
     "config": {
         "comment_panel": {"name": "Comment Panel", "api_url": "", "api_key": "", "service_id": ""},
         "like_panel": {"name": "Like Panel", "api_url": "", "api_key": "", "service_id": ""},
@@ -111,8 +118,18 @@ DEFAULT_STATE = {
 lock = threading.RLock()
 
 
+class PanelFundsError(RuntimeError):
+    def __init__(self, msg: str, panel: str = "panel"):
+        super().__init__(msg)
+        self.panel = panel
+
+
 def now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _today() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
 
 
 def add_log(msg: str, persist: bool = False):
@@ -145,6 +162,10 @@ def _merge_panel(default_p: dict, loaded_p) -> dict:
     }
 
 
+def _fresh_stats() -> dict:
+    return {"day": _today(), "done": 0, "failed": 0}
+
+
 def load_state() -> dict:
     merged = copy.deepcopy(DEFAULT_STATE)
     if os.path.exists(STATE_FILE):
@@ -162,6 +183,9 @@ def load_state() -> dict:
     for bucket in ("active_jobs", "pending_queue", "done_jobs", "failed_jobs", "logs"):
         if not isinstance(merged.get(bucket), list):
             merged[bucket] = []
+    st = merged.get("stats")
+    if not isinstance(st, dict) or st.get("day") != _today():
+        merged["stats"] = _fresh_stats()
     return merged
 
 
@@ -173,6 +197,27 @@ def save_state_unlocked():
 
 
 state = load_state()
+
+
+def _bump_stat(key: str, n: int = 1):
+    with lock:
+        st = state.get("stats") or {}
+        if st.get("day") != _today():
+            st = _fresh_stats()
+        st[key] = int(st.get(key) or 0) + n
+        state["stats"] = st
+
+
+def _set_alert(msg: str):
+    with lock:
+        state["alert"] = msg
+        state["alert_at"] = now_str()
+        save_state_unlocked()
+
+
+def _looks_like_funds(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(h in low for h in FUNDS_HINTS)
 
 
 def spin(text: str) -> str:
@@ -283,26 +328,31 @@ def fetch_comments_via_apify(video_url: str, max_comments: int = 100) -> list[di
     return results
 
 
-def panel_api(url: str, key: str, payload: dict) -> dict:
+def panel_api(url: str, key: str, payload: dict, panel: str = "panel") -> dict:
     clean_url = (url or "").strip().rstrip("/")
     if not clean_url:
         raise RuntimeError("Missing Panel API URL")
     if not re.match(r"^https?://", clean_url, re.I):
         clean_url = "https://" + clean_url
     resp = HTTP.post(clean_url, data={"key": (key or "").strip(), **payload}, timeout=25)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except Exception:
+        raise RuntimeError(f"Bad JSON from {panel} ({resp.status_code}): {resp.text[:120]}")
     if isinstance(data, dict) and data.get("error"):
-        raise RuntimeError(str(data["error"]))
+        msg = str(data["error"])
+        if _looks_like_funds(msg):
+            raise PanelFundsError(msg, panel)
+        raise RuntimeError(msg)
     return data
 
 
 def refresh_order_status(job: dict, cfg: dict) -> str:
-    """Mrežni poziv van locka; lock samo za upis rezultata i napretka dostave."""
     order_id = str(job.get("order_id") or "").strip()
     cp = cfg.get("comment_panel") or {}
     if not order_id or not cp.get("api_url") or not cp.get("api_key"):
         return str(job.get("order_status") or "")
-    res = panel_api(cp["api_url"], cp["api_key"], {"action": "status", "order": order_id})
+    res = panel_api(cp["api_url"], cp["api_key"], {"action": "status", "order": order_id}, "comment panel")
     status = str(res.get("status") or res.get("order_status") or "Unknown").strip()
 
     total = int(job.get("order_total") or len(job.get("sent_comments") or []) or 0)
@@ -323,8 +373,24 @@ def refresh_order_status(job: dict, cfg: dict) -> str:
     return status
 
 
+def fetch_panel_balance(panel_key: str, cfg: dict) -> dict:
+    p = cfg.get(panel_key) or {}
+    name = "comment" if panel_key == "comment_panel" else "like"
+    if not p.get("api_url") or not p.get("api_key"):
+        return {"balance": 0.0, "error": "not configured"}
+    res = panel_api(p["api_url"], p["api_key"], {"action": "balance"}, f"{name} panel")
+    if isinstance(res, dict):
+        raw = res.get("balance", res.get("funds", 0))
+    else:
+        raw = res
+    try:
+        bal = float(str(raw).replace(",", "."))
+    except (TypeError, ValueError):
+        bal = 0.0
+    return {"balance": bal, "error": ""}
+
+
 def build_like_payload(cfg: dict, video_url: str, cid: str, username: str) -> tuple[str, dict]:
-    """Vrati (link, dodatna polja). Panelu za lajk komentara treba i autor komentara."""
     param = (cfg.get("like_link_param") or "comment_id").strip() or "comment_id"
     uparam = (cfg.get("like_username_param") or "username").strip()
     style = (cfg.get("like_link_style") or "separate").strip()
@@ -348,13 +414,14 @@ def build_like_payload(cfg: dict, video_url: str, cid: str, username: str) -> tu
 
 
 def wait_like_status(lp: dict, order_id: str, cfg: dict) -> tuple[str, bool]:
-    """Kratko prati status lajk narudžbe. Vrati (status, ok)."""
     deadline = time.time() + max(5, int(cfg.get("like_verify_sec") or 15))
     last = ""
     while time.time() < deadline:
         time.sleep(3)
         try:
-            res = panel_api(lp["api_url"], lp["api_key"], {"action": "status", "order": order_id})
+            res = panel_api(lp["api_url"], lp["api_key"], {"action": "status", "order": order_id}, "like panel")
+        except PanelFundsError as exc:
+            return f"funds: {exc}", False
         except Exception as exc:
             last = f"status_error: {exc}"
             continue
@@ -378,6 +445,7 @@ def _move_job(job: dict, to_bucket: str, status: str, note: str):
         state[to_bucket].insert(0, job)
         state[to_bucket] = state[to_bucket][:200]
         save_state_unlocked()
+        _bump_stat("done" if status == "done" else "failed")
 
 
 def _set_job(job: dict, **fields):
@@ -398,12 +466,18 @@ def process_job(job: dict):
                 return
             comments, title = build_comments_batch(cfg.get("moq", 10))
             _set_job(job, status="sending_comments", note="Sending comments to panel…")
-            res = panel_api(cp["api_url"], cp["api_key"], {
-                "action": "add",
-                "service": job.get("comment_service") or cp["service_id"],
-                "link": url,
-                "comments": "\n".join(comments),
-            })
+            try:
+                res = panel_api(cp["api_url"], cp["api_key"], {
+                    "action": "add",
+                    "service": job.get("comment_service") or cp["service_id"],
+                    "link": url,
+                    "comments": "\n".join(comments),
+                }, "comment panel")
+            except PanelFundsError as exc:
+                _move_job(job, "failed_jobs", "failed", f"NO FUNDS on comment panel: {exc}")
+                _set_alert(f"Comment panel is out of funds ({exc}). Top up, then Resend Failed.")
+                add_log(f"NO FUNDS on comment panel while sending to {url}: {exc}", True)
+                return
             wait_sec = max(10, int(cfg.get("wait_before_check_sec") or 20))
             with lock:
                 job["order_id"] = str(res.get("order") or "")
@@ -467,7 +541,6 @@ def process_job(job: dict):
         with_replies = [c for c in matched if parse_count(c.get("replies")) > 0]
         pool_src = with_replies or matched
 
-        # Bez cid-a se ne može lajkati, a bez username panela najčešće canceluje.
         candidates = [c for c in pool_src if c.get("cid")]
         if not candidates:
             _move_job(job, "failed_jobs", "failed", "Keyword matched but Apify returned no comment id (cid)")
@@ -506,7 +579,12 @@ def process_job(job: dict):
                     "link": link,
                     "quantity": qty,
                     **extra,
-                })
+                }, "like panel")
+            except PanelFundsError as exc:
+                _move_job(job, "failed_jobs", "failed", f"NO FUNDS on like panel: {exc}")
+                _set_alert(f"Like panel is out of funds ({exc}). Top up, then Resend Failed.")
+                add_log(f"NO FUNDS on like panel for {url}: {exc}", True)
+                return
             except Exception as exc:
                 last_status = f"add_error: {exc}"
                 tried.append(f"cid={cid}: {last_status}")
@@ -652,6 +730,9 @@ def api_health():
 @app.route("/api/state", methods=["GET"])
 def api_state():
     with lock:
+        st = state.get("stats") or {}
+        if st.get("day") != _today():
+            state["stats"] = _fresh_stats()
         payload = copy.deepcopy(state)
     payload["server_time"] = time.time()
     return jsonify(payload)
@@ -663,6 +744,36 @@ def api_sessions():
         {"slot": 1, "active": True, "label": "Apify Cloud Scraper", "note": "No local browser needed"},
     ]
     return jsonify({"ok": True, "sessions": slots, "slots": slots})
+
+
+@app.route("/api/balances", methods=["POST", "GET"])
+def api_balances():
+    with lock:
+        cfg = copy.deepcopy(state["config"])
+    out, errors = {}, []
+    for key, pkey in (("comment", "comment_panel"), ("like", "like_panel")):
+        try:
+            info = fetch_panel_balance(pkey, cfg)
+        except Exception as exc:
+            info = {"balance": state["balances"].get(key, {}).get("balance", 0.0), "error": str(exc)}
+            errors.append(f"{key}: {exc}")
+        with lock:
+            state["balances"][key] = info
+            save_state_unlocked()
+        out[key] = info
+    low = [k for k, v in out.items() if not v.get("error") and float(v.get("balance") or 0) <= 0.5]
+    if low:
+        _set_alert("Low balance on: " + ", ".join(low) + " panel")
+    return jsonify({"ok": True, "balances": out, "errors": errors})
+
+
+@app.route("/api/clear_alert", methods=["POST"])
+def api_clear_alert():
+    with lock:
+        state["alert"] = ""
+        state["alert_at"] = ""
+        save_state_unlocked()
+    return jsonify({"ok": True})
 
 
 @app.route("/api/config", methods=["POST"])
