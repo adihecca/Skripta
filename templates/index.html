@@ -177,7 +177,6 @@
 
   <script>
     (function () {
-      let currentState = null;
       let configHydrated = false;
 
       function toast(msg, isErr) {
@@ -186,7 +185,7 @@
           el.className = 'toast' + (isErr ? ' err' : '');
           el.textContent = msg;
           document.getElementById('toasts').appendChild(el);
-          setTimeout(() => el.remove(), 4500);
+          setTimeout(function () { el.remove(); }, 4500);
         } catch (e) {}
       }
 
@@ -284,7 +283,6 @@
       }
 
       function renderState(s) {
-        currentState = s;
         const pill = document.getElementById('pausePill');
         pill.textContent = s.paused ? 'PAUSED' : 'RUNNING';
         pill.classList.toggle('paused', Boolean(s.paused));
