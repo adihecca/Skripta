@@ -8,7 +8,7 @@ import threading
 import time
 import unicodedata
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, Response
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -20,7 +20,6 @@ STATE_FILE = os.path.join(BASE_DIR, "state.json")
 
 DEFAULT_BATCH_SIZE = 20
 MAX_BATCH_SIZE = 50
-DEFAULT_MAX_CHECK_WINDOW = 600
 MAX_SCAN_FAILS = 4
 MIN_MOQ = 10
 DEFAULT_MAX_COMMENTS_SCAN = 100
@@ -64,7 +63,7 @@ DEFAULT_STATE = {
         "recheck_interval_sec": 20,
         "max_wait_rounds": 3,
         "panel_status_poll_sec": 12,
-        "max_check_window_sec": DEFAULT_MAX_CHECK_WINDOW,
+        "max_check_window_sec": 600,
         "batch_size": DEFAULT_BATCH_SIZE,
         "moq": 10,
         "likes_min": 50,
@@ -147,6 +146,9 @@ def load_state() -> dict:
                     merged["config"][pkey] = _merge_panel(DEFAULT_STATE["config"][pkey], lc.get(pkey))
         except Exception as exc:
             print(f"[WARN] Could not load state.json: {exc}", flush=True)
+    for bucket in ("active_jobs", "pending_queue", "done_jobs", "failed_jobs", "logs"):
+        if not isinstance(merged.get(bucket), list):
+            merged[bucket] = []
     return merged
 
 
@@ -179,9 +181,7 @@ def build_comments_batch(count: int) -> tuple[list[str], str]:
     title = random.choice(titles) if titles else "Title"
     author = random.choice(authors) if authors else "Author"
     target_n = max(MIN_MOQ, min(60, int(count or MIN_MOQ)))
-    out = []
-    seen = set()
-    guard = 0
+    out, seen, guard = [], set(), 0
     while len(out) < target_n and guard < target_n * 30:
         guard += 1
         txt = spin(random.choice(pool).replace("{TITLE}", title).replace("{AUTHOR}", author))
@@ -203,7 +203,6 @@ def match_comments(all_comments: list[dict], title_var: str = "", sent_comments:
         exact = [c for c in all_comments if any(h in _norm_text(c.get("text") or "") for h in heads)]
         if exact:
             return exact
-
     with lock:
         cfg = copy.deepcopy(state["config"])
     raw_terms = list(cfg.get("match_keywords") or []) + list(cfg.get("titles") or []) + list(cfg.get("authors") or [])
@@ -294,7 +293,6 @@ def process_job(job: dict):
         cfg = copy.deepcopy(state["config"])
     url = job["url"]
     try:
-        # 1. Dispatch comment order if not sent yet
         if not job.get("order_id"):
             cp = cfg["comment_panel"]
             if not cp.get("api_url") or not cp.get("api_key") or not cp.get("service_id"):
@@ -318,7 +316,6 @@ def process_job(job: dict):
             add_log(f"Sent comments to {url} (order #{job['order_id']})", True)
             return
 
-        # 2. Check comments via Apify & send likes to beat top comment
         all_comments = fetch_comments_via_apify(url, int(cfg.get("max_comments_scan") or 100))
         add_log(f"Apify scanned {len(all_comments)} comments on {url}")
         matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
@@ -386,6 +383,57 @@ def worker_loop():
 threading.Thread(target=worker_loop, daemon=True).start()
 
 
+def _enqueue_links(raw_links, extra: dict | None = None) -> int:
+    if isinstance(raw_links, str):
+        links = [l.strip() for l in raw_links.splitlines() if l.strip()]
+    elif isinstance(raw_links, list):
+        links = [str(l).strip() for l in raw_links if str(l).strip()]
+    else:
+        links = []
+    extra = extra or {}
+    added = 0
+    with lock:
+        cfg = state["config"]
+        batch_size = max(1, min(MAX_BATCH_SIZE, int(cfg.get("batch_size") or DEFAULT_BATCH_SIZE)))
+        for url in links:
+            if not url.startswith("http"):
+                continue
+            job = {
+                "url": url,
+                "status": "queued",
+                "order_id": "",
+                "like_order_id": "",
+                "found_cid": "",
+                "found_username": "",
+                "like_quantity": 0,
+                "title_variant": "",
+                "sent_comments": [],
+                "comment_service": str(extra.get("comment_service") or cfg["comment_panel"].get("service_id") or "").strip(),
+                "like_service": str(extra.get("like_service") or cfg["like_panel"].get("service_id") or "").strip(),
+                "created_nonce": f"{time.time():.6f}_{random.randint(100000, 999999)}",
+                "next_check_at": 0,
+                "wait_rounds": 0,
+                "scan_fails": 0,
+                "note": "Queued",
+                "updated_at": now_str(),
+            }
+            if len(state["active_jobs"]) < batch_size:
+                state["active_jobs"].append(job)
+            else:
+                job["status"] = "pending"
+                job["note"] = "Queued in pending"
+                state["pending_queue"].append(job)
+            added += 1
+        save_state_unlocked()
+    add_log(f"Added {added} job(s)", True)
+    return added
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return Response(status=204)
+
+
 @app.route("/")
 def index():
     try:
@@ -400,9 +448,17 @@ def api_state():
         return jsonify(state)
 
 
+@app.route("/api/sessions", methods=["GET", "POST"])
+def api_sessions():
+    slots = [
+        {"slot": 1, "active": True, "label": "Apify Cloud Scraper", "note": "No local browser needed"},
+    ]
+    return jsonify({"ok": True, "sessions": slots, "slots": slots})
+
+
 @app.route("/api/config", methods=["POST"])
 def api_config():
-    data = request.get_json(force=True) or {}
+    data = request.get_json(silent=True) or {}
     with lock:
         for k, v in data.items():
             if k in state["config"]:
@@ -413,39 +469,11 @@ def api_config():
 
 
 @app.route("/api/add_jobs", methods=["POST"])
-def api_add_jobs():
-    data = request.get_json(force=True) or {}
-    raw_links = data.get("links") or []
-    if isinstance(raw_links, str):
-        raw_links = [l.strip() for l in raw_links.splitlines() if l.strip()]
-    added = 0
-    with lock:
-        cfg = state["config"]
-        for url in raw_links:
-            if not url.startswith("http"):
-                continue
-            state["active_jobs"].append({
-                "url": url.strip(),
-                "status": "queued",
-                "order_id": "",
-                "like_order_id": "",
-                "found_cid": "",
-                "found_username": "",
-                "like_quantity": 0,
-                "title_variant": "",
-                "sent_comments": [],
-                "comment_service": cfg["comment_panel"].get("service_id", ""),
-                "like_service": cfg["like_panel"].get("service_id", ""),
-                "created_nonce": f"{time.time():.6f}_{random.randint(100000, 999999)}",
-                "next_check_at": 0,
-                "wait_rounds": 0,
-                "scan_fails": 0,
-                "note": "Queued",
-                "updated_at": now_str(),
-            })
-            added += 1
-        save_state_unlocked()
-    add_log(f"Added {added} job(s)", True)
+@app.route("/api/submit_jobs", methods=["POST"])
+def api_submit_jobs():
+    data = request.get_json(silent=True) or {}
+    raw_links = data.get("links") or data.get("urls") or data.get("text") or []
+    added = _enqueue_links(raw_links, data)
     return jsonify({"ok": True, "added": added})
 
 
@@ -455,6 +483,39 @@ def api_pause():
         state["paused"] = not bool(state.get("paused"))
         save_state_unlocked()
         return jsonify({"ok": True, "paused": state["paused"]})
+
+
+@app.route("/api/clear_done", methods=["POST"])
+def api_clear_done():
+    with lock:
+        state["done_jobs"] = []
+        save_state_unlocked()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/clear_failed", methods=["POST"])
+def api_clear_failed():
+    with lock:
+        state["failed_jobs"] = []
+        save_state_unlocked()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/resend_failed", methods=["POST"])
+@app.route("/api/resend_all", methods=["POST"])
+def api_resend_failed():
+    with lock:
+        failed = list(state.get("failed_jobs") or [])
+        state["failed_jobs"] = []
+        links = [j.get("url") for j in failed if j.get("url")]
+    added = _enqueue_links(links)
+    return jsonify({"ok": True, "requeued": added})
+
+
+@app.errorhandler(Exception)
+def handle_any_error(exc):
+    code = getattr(exc, "code", 500)
+    return jsonify({"ok": False, "error": str(exc)}), code if isinstance(code, int) else 500
 
 
 if __name__ == "__main__":
