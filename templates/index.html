@@ -57,7 +57,10 @@
     .badge.done { background: #143628; color: #6ee7b7; }
     .badge.order-done { background: #133b2e; color: #34d399; border: 1px solid #10b981; }
     .badge.order-wait { background: #372b14; color: #fcd34d; }
+    .badge.wait { background: #372b14; color: #fcd34d; }
+    .badge.scan { background: #172554; color: #93c5fd; border: 1px solid #3b82f6; }
     .badge.failed { background: #3d1822; color: #fda4af; }
+    .progress { font-size: 12px; color: #fcd34d; }
     .logs {
       background: #090c11; border: 1px solid #1e2636; border-radius: 10px;
       padding: 12px; font-family: Consolas, monospace; font-size: 12px;
@@ -142,6 +145,16 @@
         <div><label>API URL</label><input id="lp_url" autocomplete="off" /></div>
         <div><label>API Key</label><input id="lp_key" type="password" autocomplete="off" /></div>
         <div><label>Service ID</label><input id="lp_srv" autocomplete="off" /></div>
+        <div><label>Like Link Param (comment id)</label><input id="like_link_param" autocomplete="off" /></div>
+        <div><label>Like Username Param</label><input id="like_username_param" autocomplete="off" /></div>
+        <div><label>Like Link Style</label>
+          <select id="like_link_style">
+            <option value="separate">Separate fields</option>
+            <option value="query">In link query</option>
+          </select>
+        </div>
+        <div><label>Like Verify (sec)</label><input id="like_verify_sec" type="number" /></div>
+        <div><label>Like Max Attempts</label><input id="like_max_attempts" type="number" /></div>
       </div>
 
       <h3 style="margin-top:16px;">Matching &amp; Boost Rules</h3>
@@ -155,6 +168,12 @@
         <div><label>Max Wait Rounds</label><input id="max_wait_rounds" type="number" /></div>
         <div><label>Auto Likes</label>
           <select id="auto_likes">
+            <option value="true">Enabled</option>
+            <option value="false">Disabled</option>
+          </select>
+        </div>
+        <div><label>Wait Until All Comments Delivered</label>
+          <select id="wait_for_delivery">
             <option value="true">Enabled</option>
             <option value="false">Disabled</option>
           </select>
@@ -189,6 +208,18 @@
       var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
       var configHydrated = false;
       var pollTimer = null;
+      var clockBase = null;
+
+      var STATUS_LABELS = {
+        queued: "queued",
+        pending: "pending",
+        sending_comments: "sending comments",
+        waiting_for_comments: "waiting for comments",
+        scanning: "scanning comments",
+        liking: "sending like order",
+        done: "done",
+        failed: "failed"
+      };
 
       function escapeHtml(s) {
         return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return ESC[c]; });
@@ -250,6 +281,15 @@
         return data;
       }
 
+      function statusBadge(job, kind) {
+        var st = String(job.status || kind || "");
+        var cls = kind === "done" ? "done" : (kind === "failed" ? "failed" : "");
+        if (st === "waiting_for_comments") cls = "wait";
+        if (st === "scanning" || st === "sending_comments" || st === "liking") cls = "scan";
+        var label = STATUS_LABELS[st] || st;
+        return '<span class="badge ' + cls + '">' + escapeHtml(label) + "</span>";
+      }
+
       function orderBadge(job) {
         var st = String(job.order_status || "").trim();
         if (!st) return "";
@@ -258,10 +298,22 @@
         return '<span class="badge ' + cls + '">Order: ' + escapeHtml(st) + "</span>";
       }
 
-      function renderJobCard(job, kind) {
-        var statusCls = kind === "done" ? "done" : (kind === "failed" ? "failed" : "");
+      function deliveryLine(job, srvNow) {
+        var total = Number(job.order_total || 0);
+        if (!total) return "";
+        var done = Number(job.order_delivered || 0);
+        var eta = Math.round(Number(job.next_check_at || 0) - srvNow);
+        var html = '<div class="progress">Delivered ' + done + "/" + total;
+        if (eta > 0 && (job.status === "waiting_for_comments" || job.status === "scanning")) {
+          html += ' · <span data-eta="' + escapeHtml(job.next_check_at) + '">next check in ' + eta + "s</span>";
+        }
+        return html + "</div>";
+      }
+
+      function renderJobCard(job, kind, srvNow) {
         var parts = [];
         if (job.order_id) parts.push("<span>Order #" + escapeHtml(job.order_id) + "</span>");
+        if (job.found_username) parts.push("<span>@" + escapeHtml(job.found_username) + "</span>");
         if (job.found_cid) parts.push("<span>CID: " + escapeHtml(job.found_cid) + "</span>");
         if (job.like_quantity) parts.push("<span>Likes: " + escapeHtml(job.like_quantity) + "</span>");
         if (job.like_order_id) parts.push("<span>Like Order #" + escapeHtml(job.like_order_id) + "</span>");
@@ -271,12 +323,14 @@
             '<div class="card-top">' +
               '<div class="url">' + escapeHtml(job.url) + "</div>" +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                '<span class="badge ' + statusCls + '">' + escapeHtml(job.status || kind) + "</span>" +
+                statusBadge(job, kind) +
                 orderBadge(job) +
               "</div>" +
             "</div>" +
             '<div class="meta">' + parts.join("") + "</div>" +
+            deliveryLine(job, srvNow) +
             '<div class="meta">' + escapeHtml(job.note || "") + "</div>" +
+            (job.found_text ? '<div class="meta">Matched: “' + escapeHtml(job.found_text) + '”</div>' : "") +
           "</div>"
         );
       }
@@ -295,14 +349,21 @@
         $("lp_url").value = lp.api_url || "";
         $("lp_key").value = lp.api_key || "";
         $("lp_srv").value = lp.service_id || "";
+        $("like_link_param").value = cfg.like_link_param || "comment_id";
+        $("like_username_param").value = cfg.like_username_param || "username";
+        $("like_link_style").value = cfg.like_link_style === "query" ? "query" : "separate";
+        $("like_verify_sec").value = cfg.like_verify_sec != null ? cfg.like_verify_sec : 15;
+        $("like_max_attempts").value = cfg.like_max_attempts != null ? cfg.like_max_attempts : 3;
         $("likes_min").value = cfg.likes_min != null ? cfg.likes_min : 300;
         $("likes_max").value = cfg.likes_max != null ? cfg.likes_max : 1100;
         $("moq").value = cfg.moq != null ? cfg.moq : 10;
         $("max_comments_scan").value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
-        $("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 300;
-        $("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 30;
-        $("max_wait_rounds").value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 3;
+        $("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 20;
+        $("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 15;
+        $("max_wait_rounds").value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 6;
         $("auto_likes").value = String(Boolean(cfg.auto_likes));
+        var wfd = $("wait_for_delivery");
+        if (wfd) wfd.value = String(cfg.wait_for_delivery !== false);
         $("authors").value = (cfg.authors || []).join("\n");
         $("titles").value = (cfg.titles || []).join("\n");
         $("match_keywords").value = (cfg.match_keywords || []).join("\n");
@@ -313,6 +374,9 @@
 
       function renderState(s) {
         banner("");
+
+        var srvNow = Number(s.server_time || (Date.now() / 1000));
+        clockBase = { srv: srvNow, at: Date.now() / 1000 };
 
         var pill = $("pausePill");
         pill.textContent = s.paused ? "PAUSED" : "RUNNING";
@@ -329,10 +393,10 @@
           '<div class="stat">Done: <b>' + done.length + "</b></div>" +
           '<div class="stat">Failed: <b>' + failed.length + "</b></div>");
 
-        setHtml("activeJobs", active.length ? active.map(function (j) { return renderJobCard(j, "active"); }).join("") : '<div class="meta">No active jobs</div>');
-        setHtml("pendingJobs", pending.length ? pending.map(function (j) { return renderJobCard(j, "pending"); }).join("") : '<div class="meta">Queue empty</div>');
-        setHtml("doneJobs", done.length ? done.map(function (j) { return renderJobCard(j, "done"); }).join("") : '<div class="meta">No completed jobs</div>');
-        setHtml("failedJobs", failed.length ? failed.map(function (j) { return renderJobCard(j, "failed"); }).join("") : '<div class="meta">No failed jobs</div>');
+        setHtml("activeJobs", active.length ? active.map(function (j) { return renderJobCard(j, "active", srvNow); }).join("") : '<div class="meta">No active jobs</div>');
+        setHtml("pendingJobs", pending.length ? pending.map(function (j) { return renderJobCard(j, "pending", srvNow); }).join("") : '<div class="meta">Queue empty</div>');
+        setHtml("doneJobs", done.length ? done.map(function (j) { return renderJobCard(j, "done", srvNow); }).join("") : '<div class="meta">No completed jobs</div>');
+        setHtml("failedJobs", failed.length ? failed.map(function (j) { return renderJobCard(j, "failed", srvNow); }).join("") : '<div class="meta">No failed jobs</div>');
 
         var box = $("logsBox");
         var txt = (s.logs || []).join("\n");
@@ -343,6 +407,16 @@
         }
 
         if (!configHydrated && s.config) hydrateConfig(s.config);
+      }
+
+      function tickEtas() {
+        if (!clockBase) return;
+        var nowSrv = clockBase.srv + (Date.now() / 1000 - clockBase.at);
+        var nodes = document.querySelectorAll("[data-eta]");
+        for (var i = 0; i < nodes.length; i++) {
+          var left = Math.round(Number(nodes[i].getAttribute("data-eta")) - nowSrv);
+          nodes[i].textContent = left > 0 ? "next check in " + left + "s" : "checking…";
+        }
       }
 
       async function refreshState() {
@@ -370,9 +444,21 @@
 
       async function checkComments() {
         try {
-          var d = await apiJson("/api/check_orders", { method: "POST" });
-          var entries = Object.entries(d.checked || {});
-          toast(entries.length ? "Order status: " + entries.map(function (p) { return "#" + p[0] + "=" + p[1]; }).join(", ") : "No active orders to check");
+          var d = await apiJson("/api/check_orders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scan: true })
+          });
+          var ids = Object.keys(d.checked || {});
+          if (!ids.length) {
+            toast("No active orders to check");
+          } else {
+            var bits = ids.map(function (id) {
+              return "#" + id + " " + (d.checked[id] || "?") + " (" + (d.progress[id] || "?") + " delivered)";
+            });
+            toast("Status: " + bits.join(", ") + " — scan queued");
+          }
+          if ((d.errors || []).length) toast(d.errors.join("; "), true);
           refreshState();
         } catch (err) { toast(err.message, true); }
       }
@@ -380,7 +466,7 @@
       async function scanKeyword() {
         try {
           var d = await apiJson("/api/scan_now", { method: "POST" });
-          toast("Triggered keyword scan for " + (d.triggered || 0) + " job(s)");
+          toast(d.triggered ? "Scanning video comments for " + d.triggered + " job(s) now" : "No active orders to scan");
           refreshState();
         } catch (err) { toast(err.message, true); }
       }
@@ -422,14 +508,20 @@
             api_key: $("lp_key").value.trim(),
             service_id: $("lp_srv").value.trim()
           },
+          like_link_param: $("like_link_param").value.trim() || "comment_id",
+          like_username_param: $("like_username_param").value.trim() || "username",
+          like_link_style: $("like_link_style").value,
+          like_verify_sec: Number($("like_verify_sec").value || 15),
+          like_max_attempts: Number($("like_max_attempts").value || 3),
           likes_min: Number($("likes_min").value || 300),
           likes_max: Number($("likes_max").value || 1100),
           moq: Number($("moq").value || 10),
           max_comments_scan: Number($("max_comments_scan").value || 100),
-          wait_before_check_sec: Number($("wait_before_check_sec").value || 300),
-          recheck_interval_sec: Number($("recheck_interval_sec").value || 30),
-          max_wait_rounds: Number($("max_wait_rounds").value || 3),
+          wait_before_check_sec: Number($("wait_before_check_sec").value || 20),
+          recheck_interval_sec: Number($("recheck_interval_sec").value || 15),
+          max_wait_rounds: Number($("max_wait_rounds").value || 6),
           auto_likes: $("auto_likes").value === "true",
+          wait_for_delivery: !$("wait_for_delivery") || $("wait_for_delivery").value === "true",
           authors: linesToList("authors"),
           titles: linesToList("titles"),
           match_keywords: linesToList("match_keywords"),
@@ -499,6 +591,7 @@
 
       refreshState();
       startPolling();
+      setInterval(tickEtas, 1000);
     })();
   </script>
 </body>
