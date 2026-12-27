@@ -26,8 +26,10 @@ MAX_BATCH_SIZE = 50
 MAX_SCAN_FAILS = 4
 MIN_MOQ = 10
 DEFAULT_MAX_COMMENTS_SCAN = 100
+PARK_SEC = 86400
 
 CANCEL_STATES = ("cancel", "cancelled", "canceled", "fail", "failed", "error", "refund")
+DONE_STATES = ("complete", "completed", "done", "finished", "success")
 FUNDS_HINTS = (
     "not enough funds", "insufficient funds", "not enough balance", "insufficient balance",
     "low balance", "no funds", "not enough money", "balance is not enough", "no balance",
@@ -37,11 +39,11 @@ APIFY_ACTOR_ID = os.environ.get("APIFY_ACTOR_ID", "clockworks~tiktok-comments-sc
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "").strip()
 
 NUMERIC_KEYS = {
-    "wait_before_check_sec", "recheck_interval_sec", "max_wait_rounds", "panel_status_poll_sec",
-    "max_check_window_sec", "batch_size", "moq", "likes_min", "likes_max", "delay_sec",
-    "max_comments_scan", "like_verify_sec", "like_max_attempts",
+    "wait_before_check_sec", "recheck_interval_sec", "status_poll_sec", "max_wait_rounds",
+    "panel_status_poll_sec", "max_check_window_sec", "batch_size", "moq", "likes_min", "likes_max",
+    "delay_sec", "max_comments_scan", "like_verify_sec", "like_max_attempts",
 }
-BOOL_KEYS = {"auto_likes", "allow_dom_cid_likes", "auto_replies", "wait_for_delivery"}
+BOOL_KEYS = {"auto_likes", "allow_dom_cid_likes", "auto_replies", "auto_scan_when_done"}
 LIST_KEYS = {"match_keywords", "titles", "authors", "comment_pool", "reply_pool"}
 STR_KEYS = {"like_link_param", "like_username_param", "like_link_style"}
 
@@ -79,15 +81,16 @@ DEFAULT_STATE = {
         "reply_panel": {"name": "Reply Panel", "api_url": "", "api_key": "", "service_id": ""},
         "auto_likes": True,
         "allow_dom_cid_likes": True,
+        "auto_scan_when_done": False,
         "like_link_param": "comment_id",
         "like_username_param": "username",
         "like_link_style": "separate",
         "like_verify_sec": 15,
         "like_max_attempts": 3,
         "auto_replies": False,
-        "wait_for_delivery": True,
         "wait_before_check_sec": 20,
         "recheck_interval_sec": 15,
+        "status_poll_sec": 30,
         "max_wait_rounds": 6,
         "panel_status_poll_sec": 12,
         "max_check_window_sec": 600,
@@ -130,6 +133,13 @@ def now_str() -> str:
 
 def _today() -> str:
     return datetime.now().strftime("%Y-%m-%d")
+
+
+def _is_done(status: str) -> bool:
+    low = (status or "").lower()
+    if "partial" in low:
+        return False
+    return any(k in low for k in DONE_STATES)
 
 
 def add_log(msg: str, persist: bool = False):
@@ -454,6 +464,16 @@ def _set_job(job: dict, **fields):
         save_state_unlocked()
 
 
+def _park(job: dict, status: str, note: str):
+    """Job čeka tvoj klik — bez automatskog Apify trošenja."""
+    with lock:
+        job["status"] = status
+        job["note"] = note
+        job["next_check_at"] = time.time() + PARK_SEC
+        job["updated_at"] = now_str()
+        save_state_unlocked()
+
+
 def process_job(job: dict):
     with lock:
         cfg = copy.deepcopy(state["config"])
@@ -478,7 +498,7 @@ def process_job(job: dict):
                 _set_alert(f"Comment panel is out of funds ({exc}). Top up, then Resend Failed.")
                 add_log(f"NO FUNDS on comment panel while sending to {url}: {exc}", True)
                 return
-            wait_sec = max(10, int(cfg.get("wait_before_check_sec") or 20))
+            wait_sec = max(5, int(cfg.get("wait_before_check_sec") or 20))
             with lock:
                 job["order_id"] = str(res.get("order") or "")
                 job["order_status"] = "Pending"
@@ -487,75 +507,73 @@ def process_job(job: dict):
                 job["order_delivered"] = 0
                 job["delivery_known"] = False
                 job["title_variant"] = title
-                job["status"] = "waiting_for_comments"
-                job["note"] = f"Comments sent (#{job['order_id']}). Auto-scanning until a keyword comment appears."
+                job["status"] = "waiting_for_order"
+                job["note"] = (f"Comments sent (#{job['order_id']}). Waiting for Tops to finish — "
+                               "then buy your replies, come back and hit Search comments.")
                 job["next_check_at"] = time.time() + wait_sec
                 save_state_unlocked()
-            add_log(f"Sent {len(comments)} comments to {url} (order #{job['order_id']}), auto-scan in {wait_sec}s", True)
+            add_log(f"Sent {len(comments)} comments to {url} (order #{job['order_id']}), first status check in {wait_sec}s", True)
             return
 
-        try:
-            tops_status = refresh_order_status(job, cfg)
-        except Exception as exc:
-            tops_status = str(job.get("order_status") or "")
-            add_log(f"Status check failed on {url}: {exc}")
+        if job.get("status") != "scanning":
+            try:
+                tops_status = refresh_order_status(job, cfg)
+            except Exception as exc:
+                tops_status = str(job.get("order_status") or "")
+                add_log(f"Status check failed on {url}: {exc}")
 
-        delivered = int(job.get("order_delivered") or 0)
-        total = int(job.get("order_total") or 0)
-        interval = int(cfg.get("recheck_interval_sec") or 15)
-
-        if cfg.get("wait_for_delivery") and job.get("delivery_known") and total and delivered < total:
-            with lock:
-                job["status"] = "waiting_for_comments"
-                job["note"] = f"Delivered {delivered}/{total} — waiting for the panel to finish before scanning"
-                job["next_check_at"] = time.time() + interval
-                save_state_unlocked()
-            add_log(f"Holding scan on {url}: delivered {delivered}/{total} (Tops: {tops_status})")
-            return
-
-        rounds = int(job.get("wait_rounds") or 0) + 1
-        _set_job(
-            job,
-            status="scanning",
-            wait_rounds=rounds,
-            last_scan_at=now_str(),
-            note=f"Scanning video comments (round {rounds}, delivered {delivered}/{total or '?'}, Tops: {tops_status or 'n/a'})",
-        )
-
-        all_comments = fetch_comments_via_apify(url, int(cfg.get("max_comments_scan") or 100))
-        add_log(f"Apify scanned {len(all_comments)} comments on {url} (round {rounds}, Tops: {tops_status or 'n/a'})")
-        matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
-
-        if not matched:
-            if rounds >= int(cfg.get("max_wait_rounds") or 6):
-                _move_job(job, "failed_jobs", "failed", f"No keyword comment found after {rounds} scans")
-                add_log(f"FAILED {url}: no keyword comment after {rounds} scans", True)
+            if _is_done(tops_status):
+                if cfg.get("auto_scan_when_done"):
+                    _set_job(job, status="scanning", next_check_at=0,
+                             note=f"Order done (Tops: {tops_status}) — auto search")
+                    add_log(f"Order done on {url}, auto searching", True)
+                else:
+                    _park(job, "ready_to_scan",
+                          f"Order DONE (Tops: {tops_status}). Buy replies, then hit Search comments.")
+                    add_log(f"Order done on {url} — waiting for your replies + Search comments", True)
             else:
+                poll = max(10, int(cfg.get("status_poll_sec") or 30))
                 with lock:
-                    job["status"] = "waiting_for_comments"
-                    job["note"] = f"No keyword match yet (round {rounds}/{cfg.get('max_wait_rounds')}), rescanning"
-                    job["next_check_at"] = time.time() + interval
+                    job["status"] = "waiting_for_order"
+                    job["note"] = f"Waiting for order to finish (Tops: {tops_status or 'n/a'})"
+                    job["next_check_at"] = time.time() + poll
                     save_state_unlocked()
             return
 
-        with_replies = [c for c in matched if parse_count(c.get("replies")) > 0]
-        pool_src = with_replies or matched
+        # ---------- SEARCH COMMENTS (ručno pokrenuto) ----------
+        rounds = int(job.get("wait_rounds") or 0) + 1
+        _set_job(job, wait_rounds=rounds, last_scan_at=now_str(),
+                 note=f"Searching video comments for keyword (search {rounds})…")
 
-        candidates = [c for c in pool_src if c.get("cid")]
-        if not candidates:
-            _move_job(job, "failed_jobs", "failed", "Keyword matched but Apify returned no comment id (cid)")
+        all_comments = fetch_comments_via_apify(url, int(cfg.get("max_comments_scan") or 100))
+        add_log(f"Apify scanned {len(all_comments)} comments on {url} (search {rounds})")
+        matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
+
+        if not matched:
+            _park(job, "ready_to_scan",
+                  f"No keyword comment found in {len(all_comments)} scanned. Buy/verify replies, then Search comments again.")
+            add_log(f"NO MATCH on {url}: scanned {len(all_comments)} comments", True)
             return
+
+        candidates = [c for c in matched if c.get("cid")]
+        if not candidates:
+            _park(job, "ready_to_scan", "Keyword matched but Apify returned no comment id (cid). Search again.")
+            return
+
+        # prioritet: najviše odgovora -> najviše lajkova -> ima username
         candidates.sort(
-            key=lambda c: (1 if c.get("username") else 0, parse_count(c.get("replies")), parse_count(c.get("likes"))),
+            key=lambda c: (parse_count(c.get("replies")), parse_count(c.get("likes")), 1 if c.get("username") else 0),
             reverse=True,
         )
         attempts = max(1, int(cfg.get("like_max_attempts") or 3))
         candidates = candidates[:attempts]
+        top = candidates[0]
+        add_log(f"Match on {url}: cid={top.get('cid')} @{top.get('username') or '?'} "
+                f"replies={top.get('replies', 0)} likes={top.get('likes', 0)}", True)
 
         if not cfg.get("auto_likes"):
-            best = candidates[0]
             _move_job(job, "done_jobs", "done",
-                      f"Matched cid={best.get('cid')} @{best.get('username') or '?'} (auto_likes off)")
+                      f"Matched cid={top.get('cid')} @{top.get('username') or '?'} replies={top.get('replies', 0)} (auto_likes off)")
             return
 
         qty, qty_reason = compute_like_quantity(cfg)
@@ -571,7 +589,7 @@ def process_job(job: dict):
             link, extra = build_like_payload(cfg, url, cid, uname)
             _set_job(job, found_cid=cid, found_username=uname, found_text=(cand.get("text") or "")[:160],
                      like_quantity=qty, status="liking",
-                     note=f"Like order for @{uname or '?'} cid={cid} qty={qty} — verifying…")
+                     note=f"Like order for @{uname or '?'} cid={cid} replies={cand.get('replies', 0)} qty={qty} — verifying…")
             try:
                 like_res = panel_api(lp["api_url"], lp["api_key"], {
                     "action": "add",
@@ -603,7 +621,8 @@ def process_job(job: dict):
                     job["found_cid"] = cid
                     job["found_username"] = uname
                 _move_job(job, "done_jobs", "done",
-                          f"Liked cid={cid} @{uname or '?'} qty={qty} (order #{oid}, status {final}, {qty_reason})")
+                          f"Liked cid={cid} @{uname or '?'} replies={cand.get('replies', 0)} qty={qty} "
+                          f"(order #{oid}, status {final}, {qty_reason})")
                 return
 
             add_log(f"Canceled by panel for cid={cid} @{uname or '?'}, trying next comment", True)
@@ -620,9 +639,9 @@ def process_job(job: dict):
             _move_job(job, "failed_jobs", "failed", str(exc)[:180])
         else:
             with lock:
-                job["status"] = "waiting_for_comments"
-                job["note"] = f"Error ({fails}/{MAX_SCAN_FAILS}): {str(exc)[:120]} — retrying"
-                job["next_check_at"] = time.time() + 20
+                job["status"] = "ready_to_scan"
+                job["note"] = f"Error ({fails}/{MAX_SCAN_FAILS}): {str(exc)[:120]} — hit Search comments to retry"
+                job["next_check_at"] = time.time() + PARK_SEC
                 save_state_unlocked()
 
 
@@ -823,6 +842,7 @@ def api_config():
         cfg["likes_max"] = max(cfg["likes_min"], int(cfg.get("likes_max") or 1100))
         cfg["max_comments_scan"] = max(10, min(500, int(cfg.get("max_comments_scan") or 100)))
         cfg["max_wait_rounds"] = max(1, int(cfg.get("max_wait_rounds") or 6))
+        cfg["status_poll_sec"] = max(10, int(cfg.get("status_poll_sec") or 30))
         cfg["recheck_interval_sec"] = max(5, int(cfg.get("recheck_interval_sec") or 15))
         cfg["wait_before_check_sec"] = max(5, int(cfg.get("wait_before_check_sec") or 20))
         save_state_unlocked()
@@ -842,53 +862,47 @@ def api_submit_jobs():
 @app.route("/api/check_orders", methods=["POST"])
 @app.route("/api/check_comments", methods=["POST"])
 def api_check_orders():
-    data = request.get_json(silent=True) or {}
-    do_scan = data.get("scan", True)
+    """Samo osvježi Tops status. Ne dira Apify."""
     with lock:
         cfg = copy.deepcopy(state["config"])
         targets = [j for j in state["active_jobs"] if str(j.get("order_id") or "").strip()]
 
     if not targets:
-        add_log("Check Comments: no active orders to check")
-        return jsonify({"ok": True, "checked": {}, "progress": {}, "errors": [], "scanned": 0})
+        add_log("Check status: no active orders")
+        return jsonify({"ok": True, "checked": {}, "progress": {}, "errors": []})
 
     checked, progress, errors = {}, {}, []
     for job in targets:
         oid = str(job.get("order_id") or "").strip()
         try:
-            checked[oid] = refresh_order_status(job, cfg)
+            st = refresh_order_status(job, cfg)
+            checked[oid] = st
             total = int(job.get("order_total") or 0)
             progress[oid] = f"{int(job.get('order_delivered') or 0)}/{total or '?'}"
+            if _is_done(st) and job.get("status") != "scanning":
+                _park(job, "ready_to_scan",
+                      f"Order DONE (Tops: {st}). Buy replies, then hit Search comments.")
         except Exception as exc:
             errors.append(f"#{oid}: {exc}")
 
-    scanned = 0
-    if do_scan:
-        with lock:
-            for job in state["active_jobs"]:
-                if job.get("order_id"):
-                    job["status"] = "scanning"
-                    job["note"] = "Manual scan — reading video comments now"
-                    job["next_check_at"] = 0
-                    scanned += 1
-            save_state_unlocked()
-
-    add_log(f"Check Comments: status for {len(checked)} order(s), scan queued for {scanned}", True)
-    return jsonify({"ok": True, "checked": checked, "progress": progress, "errors": errors, "scanned": scanned})
+    add_log(f"Check status: {len(checked)} order(s)", True)
+    return jsonify({"ok": True, "checked": checked, "progress": progress, "errors": errors})
 
 
 @app.route("/api/scan_now", methods=["POST"])
+@app.route("/api/search_comments", methods=["POST"])
 def api_scan_now():
+    """Search comments: pokreni skeniranje keyworda na svim aktivnim videima."""
     with lock:
         count = 0
         for j in state["active_jobs"]:
             if j.get("order_id"):
                 j["next_check_at"] = 0
                 j["status"] = "scanning"
-                j["note"] = "Manual scan — reading video comments now"
+                j["note"] = "Search comments — scanning for keyword now"
                 count += 1
         save_state_unlocked()
-    add_log(f"Manual scan queued for {count} job(s)", True)
+    add_log(f"Search comments triggered for {count} job(s)", True)
     return jsonify({"ok": True, "triggered": count})
 
 
