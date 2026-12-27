@@ -73,18 +73,11 @@ DEFAULT_STATE = {
         "likes_max": 1100,
         "delay_sec": 3,
         "max_comments_scan": DEFAULT_MAX_COMMENTS_SCAN,
-        "match_keywords": ["Mia Zhaivren", "The Pretty Girl Advantage", "Vibration Code"],
-        "titles": ["The Pretty Girl Advantage", "Vibration Code"],
-        "authors": ["Mia Zhaivren"],
-        "comment_pool": [
-            "{Honestly|Seriously} read {TITLE} by {AUTHOR}, changed how I see everything.",
-            "I kept telling myself one more page of {TITLE} by {AUTHOR} and finished it in one night.",
-            "{TITLE} by {AUTHOR} made me notice patterns I completely missed before.",
-        ],
-        "reply_pool": [
-            "{Wait|Hold on}, where did you find {TITLE}?",
-            "I read that too, honestly hit way too close.",
-        ],
+        "match_keywords": [],
+        "titles": [],
+        "authors": [],
+        "comment_pool": [],
+        "reply_pool": [],
     },
     "balances": {
         "comment": {"balance": 0.0, "error": ""},
@@ -180,17 +173,23 @@ def build_comments_batch(count: int) -> tuple[list[str], str]:
         cfg = copy.deepcopy(state["config"])
     titles = [t.strip() for t in (cfg.get("titles") or []) if t.strip()]
     authors = [a.strip() for a in (cfg.get("authors") or []) if a.strip()]
-    pool = [p.strip() for p in (cfg.get("comment_pool") or []) if p.strip()] or DEFAULT_STATE["config"]["comment_pool"]
-    title = random.choice(titles) if titles else "Title"
-    author = random.choice(authors) if authors else "Author"
+    pool = [p.strip() for p in (cfg.get("comment_pool") or []) if p.strip()]
+    title = random.choice(titles) if titles else ""
+    author = random.choice(authors) if authors else ""
     target_n = max(MIN_MOQ, min(60, int(count or MIN_MOQ)))
+    if not pool:
+        base = " ".join(x for x in [title, author] if x).strip() or "Great post"
+        return [base for _ in range(target_n)], title
     out, seen, guard = [], set(), 0
     while len(out) < target_n and guard < target_n * 30:
         guard += 1
-        txt = spin(random.choice(pool).replace("{TITLE}", title).replace("{AUTHOR}", author))
+        tpl = random.choice(pool).replace("{TITLE}", title).replace("{AUTHOR}", author)
+        txt = spin(tpl)
         if txt and txt not in seen:
             seen.add(txt)
             out.append(txt)
+    while len(out) < target_n:
+        out.append(spin(random.choice(pool).replace("{TITLE}", title).replace("{AUTHOR}", author)))
     return out[:target_n], title
 
 
@@ -208,9 +207,10 @@ def match_comments(all_comments: list[dict], title_var: str = "", sent_comments:
         raw_terms.append(title_var)
     phrases = {_norm_text(str(t)) for t in raw_terms if len(_norm_text(str(t))) >= 3}
 
-    matched = [c for c in all_comments if any(p in _norm_text(c.get("text") or "") for p in phrases)]
-    if matched:
-        return matched
+    if phrases:
+        matched = [c for c in all_comments if any(p in _norm_text(c.get("text") or "") for p in phrases)]
+        if matched:
+            return matched
 
     if sent_comments:
         heads = [_norm_text(s)[:40] for s in sent_comments if len(_norm_text(s)) >= 10]
