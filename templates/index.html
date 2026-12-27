@@ -15,6 +15,9 @@
     .brand { font-weight: 700; font-size: 16px; display: flex; gap: 10px; align-items: center; }
     .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #1e293b; color: #93c5fd; }
     .pill.paused { background: #3f1d24; color: #fda4af; }
+    .pill.bal { background: #0f2419; color: #6ee7b7; font-variant-numeric: tabular-nums; }
+    .pill.bal.low { background: #3a1720; color: #fda4af; }
+    .pill.bal.err { background: #372b14; color: #fcd34d; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; }
     button {
       background: #1d2636; color: #e8edf5; border: 1px solid #2f3d56; border-radius: 8px;
@@ -27,12 +30,14 @@
     button.danger { background: #3a1720; border-color: #7f2438; color: #fda4af; }
     .wrap { max-width: 1240px; margin: 18px auto; padding: 0 16px 40px; }
     .banner {
-      display: none; margin: 0 16px; padding: 10px 14px; border-radius: 8px;
+      display: none; margin: 12px 16px 0; padding: 10px 14px; border-radius: 8px;
       background: #3a1720; border: 1px solid #7f2438; color: #fda4af; font-size: 13px;
+      align-items: center; justify-content: space-between; gap: 10px;
     }
-    .banner.show { display: block; }
+    .banner.show { display: flex; }
     .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; font-size: 13px; }
     .stat { background: #0f141d; border: 1px solid #20293a; border-radius: 8px; padding: 8px 12px; }
+    .stat.hi { border-color: #10b981; color: #6ee7b7; }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
     .tab { background: #131822; border: 1px solid #222a3a; color: #9aa8be; }
     .tab.active { background: #1d2b44; color: #fff; border-color: #3b82f6; }
@@ -76,7 +81,8 @@
     <div class="brand">
       <span>MoneyPrinter Studio</span>
       <span id="pausePill" class="pill">RUNNING</span>
-      <span class="pill">Apify Mode</span>
+      <span class="pill bal" id="balComment">C: ?</span>
+      <span class="pill bal" id="balLike">L: ?</span>
     </div>
     <div class="actions">
       <button type="button" class="warn" id="btnCheckCommentsTop" data-action="checkComments">Check Comments</button>
@@ -86,7 +92,10 @@
     </div>
   </div>
 
-  <div id="banner" class="banner"></div>
+  <div id="banner" class="banner">
+    <span id="bannerText"></span>
+    <button type="button" data-action="clearAlert">Dismiss</button>
+  </div>
 
   <div class="wrap">
     <div class="stats" id="statsBar"></div>
@@ -195,6 +204,7 @@
 
       <div class="row">
         <button type="button" class="primary" id="btnSaveConfig" data-action="saveConfig">Save Config</button>
+        <button type="button" id="btnBalances" data-action="refreshBalances">Check Balances</button>
       </div>
     </section>
   </div>
@@ -229,8 +239,9 @@
 
       function banner(msg) {
         var el = $("banner");
-        if (!el) return;
-        el.textContent = msg || "";
+        var txt = $("bannerText");
+        if (!el || !txt) return;
+        txt.textContent = msg || "";
         el.classList.toggle("show", Boolean(msg));
       }
 
@@ -340,6 +351,24 @@
         if (el && el.innerHTML !== html) el.innerHTML = html;
       }
 
+      function renderBalances(b) {
+        var map = [["balComment", "C", b.comment], ["balLike", "L", b.like]];
+        map.forEach(function (row) {
+          var el = $(row[0]);
+          var info = row[2] || {};
+          if (info.error) {
+            el.textContent = row[1] + ": err";
+            el.className = "pill bal err";
+            el.title = info.error;
+          } else {
+            var val = Number(info.balance || 0);
+            el.textContent = row[1] + ": " + val.toFixed(2);
+            el.className = "pill bal" + (val <= 0.5 ? " low" : "");
+            el.title = "";
+          }
+        });
+      }
+
       function hydrateConfig(cfg) {
         var cp = cfg.comment_panel || {};
         var lp = cfg.like_panel || {};
@@ -373,7 +402,7 @@
       }
 
       function renderState(s) {
-        banner("");
+        banner(s.alert || "");
 
         var srvNow = Number(s.server_time || (Date.now() / 1000));
         clockBase = { srv: srvNow, at: Date.now() / 1000 };
@@ -382,16 +411,22 @@
         pill.textContent = s.paused ? "PAUSED" : "RUNNING";
         pill.classList.toggle("paused", Boolean(s.paused));
 
+        renderBalances(s.balances || {});
+
         var active = s.active_jobs || [];
         var pending = s.pending_queue || [];
         var done = s.done_jobs || [];
         var failed = s.failed_jobs || [];
+        var todayDone = (s.stats && Number(s.stats.done || 0)) || 0;
+        var todayFailed = (s.stats && Number(s.stats.failed || 0)) || 0;
 
         setHtml("statsBar",
+          '<div class="stat hi">Today done: <b>' + todayDone + "</b></div>" +
+          '<div class="stat">Today failed: <b>' + todayFailed + "</b></div>" +
           '<div class="stat">Active: <b>' + active.length + "</b></div>" +
           '<div class="stat">Pending: <b>' + pending.length + "</b></div>" +
-          '<div class="stat">Done: <b>' + done.length + "</b></div>" +
-          '<div class="stat">Failed: <b>' + failed.length + "</b></div>");
+          '<div class="stat">Done total: <b>' + done.length + "</b></div>" +
+          '<div class="stat">Failed total: <b>' + failed.length + "</b></div>");
 
         setHtml("activeJobs", active.length ? active.map(function (j) { return renderJobCard(j, "active", srvNow); }).join("") : '<div class="meta">No active jobs</div>');
         setHtml("pendingJobs", pending.length ? pending.map(function (j) { return renderJobCard(j, "pending", srvNow); }).join("") : '<div class="meta">Queue empty</div>');
@@ -425,6 +460,20 @@
         } catch (err) {
           banner("Can't reach the server: " + err.message);
         }
+      }
+
+      async function refreshBalances() {
+        try {
+          var d = await apiJson("/api/balances", { method: "POST" });
+          renderBalances(d.balances || {});
+          if ((d.errors || []).length) toast(d.errors.join("; "), true);
+          else toast("Balances refreshed");
+        } catch (err) { toast(err.message, true); }
+      }
+
+      async function clearAlert() {
+        try { await apiJson("/api/clear_alert", { method: "POST" }); banner(""); }
+        catch (err) { toast(err.message, true); }
       }
 
       async function submitJobs() {
@@ -548,7 +597,9 @@
         clearDone: clearDone,
         clearFailed: clearFailed,
         resendFailed: resendFailed,
-        saveConfig: saveConfig
+        saveConfig: saveConfig,
+        refreshBalances: refreshBalances,
+        clearAlert: clearAlert
       };
 
       document.addEventListener("click", function (ev) {
@@ -590,8 +641,10 @@
       });
 
       refreshState();
+      refreshBalances();
       startPolling();
       setInterval(tickEtas, 1000);
+      setInterval(function () { if (!document.hidden) refreshBalances(); }, 60000);
     })();
   </script>
 </body>
