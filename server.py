@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import copy
 from datetime import datetime
 import json
@@ -40,7 +42,8 @@ HTTP.headers.update({
     "Accept": "application/json, text/plain, */*",
 })
 _retry = Retry(
-    total=2, backoff_factor=0.7,
+    total=2,
+    backoff_factor=0.7,
     status_forcelist=(429, 500, 502, 503, 504),
     allowed_methods=frozenset(["GET", "POST"]),
     raise_on_status=False,
@@ -59,15 +62,15 @@ DEFAULT_STATE = {
         "allow_dom_cid_likes": True,
         "like_link_param": "comment_id",
         "auto_replies": False,
-        "wait_before_check_sec": 10,
-        "recheck_interval_sec": 20,
+        "wait_before_check_sec": 300,
+        "recheck_interval_sec": 30,
         "max_wait_rounds": 3,
         "panel_status_poll_sec": 12,
         "max_check_window_sec": 600,
         "batch_size": DEFAULT_BATCH_SIZE,
         "moq": 10,
-        "likes_min": 50,
-        "likes_max": 1000,
+        "likes_min": 300,
+        "likes_max": 1100,
         "delay_sec": 3,
         "max_comments_scan": DEFAULT_MAX_COMMENTS_SCAN,
         "match_keywords": ["Mia Zhaivren", "The Pretty Girl Advantage", "Vibration Code"],
@@ -198,21 +201,25 @@ def _norm_text(s: str) -> str:
 
 
 def match_comments(all_comments: list[dict], title_var: str = "", sent_comments: list[str] | None = None) -> list[dict]:
-    if sent_comments:
-        heads = [_norm_text(s)[:40] for s in sent_comments if len(_norm_text(s)) >= 10]
-        exact = [c for c in all_comments if any(h in _norm_text(c.get("text") or "") for h in heads)]
-        if exact:
-            return exact
     with lock:
         cfg = copy.deepcopy(state["config"])
     raw_terms = list(cfg.get("match_keywords") or []) + list(cfg.get("titles") or []) + list(cfg.get("authors") or [])
     if title_var:
         raw_terms.append(title_var)
     phrases = {_norm_text(str(t)) for t in raw_terms if len(_norm_text(str(t))) >= 3}
-    return [c for c in all_comments if any(p in _norm_text(c.get("text") or "") for p in phrases)]
+
+    matched = [c for c in all_comments if any(p in _norm_text(c.get("text") or "") for p in phrases)]
+    if matched:
+        return matched
+
+    if sent_comments:
+        heads = [_norm_text(s)[:40] for s in sent_comments if len(_norm_text(s)) >= 10]
+        return [c for c in all_comments if any(h in _norm_text(c.get("text") or "") for h in heads)]
+
+    return []
 
 
-def parse_like_count(val) -> int:
+def parse_count(val) -> int:
     if val is None:
         return 0
     if isinstance(val, (int, float)):
@@ -221,24 +228,19 @@ def parse_like_count(val) -> int:
     return int(digits[0]) if digits else 0
 
 
-def compute_like_quantity(cfg: dict, all_comments: list[dict], target_cid: str) -> tuple[int, str]:
-    others = [parse_like_count(c.get("likes")) for c in all_comments if str(c.get("cid") or "") != str(target_cid)]
-    top_other = max(others) if others else 0
-    lo = max(10, int(cfg.get("likes_min") or 50))
-    hi = max(lo, int(cfg.get("likes_max") or 1000))
-    if top_other > 500:
-        qty = random.randint(min(250, hi), min(350, hi))
-        return qty, f"top_other={top_other} > 500 -> cap"
-    buf = random.randint(50, 100)
-    qty = max(lo, min(hi, top_other + buf))
-    return qty, f"top_other={top_other} + buf={buf}"
+def compute_like_quantity(cfg: dict) -> tuple[int, str]:
+    lo = max(10, int(cfg.get("likes_min") or 300))
+    hi = max(lo, int(cfg.get("likes_max") or 1100))
+    qty = random.randint(lo, hi)
+    return qty, f"range={lo}-{hi}"
 
 
 def fetch_comments_via_apify(video_url: str, max_comments: int = 100) -> list[dict]:
     token = os.environ.get("APIFY_TOKEN", APIFY_TOKEN).strip()
     if not token:
         raise RuntimeError("Missing APIFY_TOKEN env variable on Railway")
-    endpoint = f"https://api.apify.com/v2/acts/{APIFY_ACTOR_ID}/run-sync-get-dataset-items?token={token}"
+    actor = os.environ.get("APIFY_ACTOR_ID", APIFY_ACTOR_ID).strip()
+    endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?token={token}"
     payload = {
         "postURLs": [video_url],
         "commentsPerPost": max(10, min(500, int(max_comments or 100))),
@@ -257,7 +259,8 @@ def fetch_comments_via_apify(video_url: str, max_comments: int = 100) -> list[di
         results.append({
             "cid": str(item.get("cid") or ""),
             "text": str(item.get("text") or ""),
-            "likes": parse_like_count(item.get("diggCount")),
+            "likes": parse_count(item.get("diggCount")),
+            "replies": parse_count(item.get("replyCommentTotal")),
             "username": str(item.get("uniqueId") or ""),
         })
     return results
@@ -293,6 +296,7 @@ def process_job(job: dict):
         cfg = copy.deepcopy(state["config"])
     url = job["url"]
     try:
+        # 1. Pošalji komentare preko comment_panel i čekaj tvoj ručni/kupljeni reply
         if not job.get("order_id"):
             cp = cfg["comment_panel"]
             if not cp.get("api_url") or not cp.get("api_key") or not cp.get("service_id"):
@@ -305,38 +309,49 @@ def process_job(job: dict):
                 "link": url,
                 "comments": "\n".join(comments),
             })
+            wait_sec = max(10, int(cfg.get("wait_before_check_sec") or 300))
             with lock:
                 job["order_id"] = str(res.get("order") or "")
                 job["sent_comments"] = comments
                 job["title_variant"] = title
-                job["status"] = "waiting_comments"
-                job["note"] = f"Comments sent (#{job['order_id']})"
-                job["next_check_at"] = time.time() + int(cfg.get("wait_before_check_sec") or 10)
+                job["status"] = "waiting_manual_reply"
+                job["note"] = f"Comments sent (#{job['order_id']}). Waiting for replies ({wait_sec}s) or manual /api/scan_now"
+                job["next_check_at"] = time.time() + wait_sec
                 save_state_unlocked()
-            add_log(f"Sent comments to {url} (order #{job['order_id']})", True)
+            add_log(f"Sent comments to {url} (order #{job['order_id']}), waiting for replies", True)
             return
 
+        # 2. Skrejpaj komentare preko Apifyja
         all_comments = fetch_comments_via_apify(url, int(cfg.get("max_comments_scan") or 100))
         add_log(f"Apify scanned {len(all_comments)} comments on {url}")
         matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
         if not matched:
             job["wait_rounds"] = int(job.get("wait_rounds") or 0) + 1
             if job["wait_rounds"] >= int(cfg.get("max_wait_rounds") or 3):
-                _move_job(job, "failed_jobs", "failed", f"Comment not found after {job['wait_rounds']} Apify checks")
+                _move_job(job, "failed_jobs", "failed", f"No keyword comment found after {job['wait_rounds']} Apify checks")
             else:
                 with lock:
-                    job["next_check_at"] = time.time() + int(cfg.get("recheck_interval_sec") or 20)
-                    job["note"] = f"Not found yet (round {job['wait_rounds']})"
+                    job["next_check_at"] = time.time() + int(cfg.get("recheck_interval_sec") or 30)
+                    job["note"] = f"No keyword match yet (round {job['wait_rounds']})"
                     save_state_unlocked()
             return
 
-        best = max(matched, key=lambda c: parse_like_count(c.get("likes")))
+        # 3. Prvo traži komentar sa NAJVIŠE replyja; ako nijedan nema reply, uzmi bilo koji drugi sa keywordom
+        with_replies = [c for c in matched if parse_count(c.get("replies")) > 0]
+        if with_replies:
+            best = max(with_replies, key=lambda c: (parse_count(c.get("replies")), parse_count(c.get("likes"))))
+            pick_reason = f"most_replies={best.get('replies', 0)}"
+        else:
+            best = max(matched, key=lambda c: parse_count(c.get("likes")))
+            pick_reason = f"fallback_keyword_match (0 replies)"
+
         cid = best.get("cid", "")
         if not cfg.get("auto_likes") or not cid:
-            _move_job(job, "done_jobs", "done", f"Matched cid={cid} (auto_likes off)")
+            _move_job(job, "done_jobs", "done", f"Matched cid={cid} ({pick_reason}, auto_likes off)")
             return
 
-        qty, reason = compute_like_quantity(cfg, all_comments, cid)
+        # 4. Boosta lajkove u rasponu likes_min - likes_max (default 300 - 1100)
+        qty, qty_reason = compute_like_quantity(cfg)
         lp = cfg["like_panel"]
         if not lp.get("api_url") or not lp.get("api_key") or not lp.get("service_id"):
             _move_job(job, "failed_jobs", "failed", f"Found cid={cid}, missing Like Panel config")
@@ -354,8 +369,8 @@ def process_job(job: dict):
         job["found_username"] = best.get("username", "")
         job["like_quantity"] = qty
         job["like_order_id"] = str(like_res.get("order") or "")
-        _move_job(job, "done_jobs", "done", f"Liked cid={cid} qty={qty} ({reason}) order=#{job['like_order_id']}")
-        add_log(f"LIKED {url} cid={cid} qty={qty} ({reason})", True)
+        _move_job(job, "done_jobs", "done", f"Liked cid={cid} qty={qty} ({pick_reason}, {qty_reason}) order=#{job['like_order_id']}")
+        add_log(f"LIKED {url} cid={cid} qty={qty} ({pick_reason})", True)
     except Exception as exc:
         add_log(f"ERROR on {url}: {exc}", True)
         job["scan_fails"] = int(job.get("scan_fails") or 0) + 1
@@ -475,6 +490,20 @@ def api_submit_jobs():
     raw_links = data.get("links") or data.get("urls") or data.get("text") or []
     added = _enqueue_links(raw_links, data)
     return jsonify({"ok": True, "added": added})
+
+
+@app.route("/api/scan_now", methods=["POST"])
+def api_scan_now():
+    with lock:
+        count = 0
+        for j in state["active_jobs"]:
+            if j.get("order_id"):
+                j["next_check_at"] = 0
+                j["note"] = "Manual scan triggered"
+                count += 1
+        save_state_unlocked()
+    add_log(f"Triggered immediate Apify scan for {count} waiting job(s)", True)
+    return jsonify({"ok": True, "triggered": count})
 
 
 @app.route("/api/pause", methods=["POST"])
