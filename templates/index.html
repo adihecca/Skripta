@@ -36,7 +36,7 @@
       width: 100%; background: #0c0f14; color: #e8edf5; border: 1px solid #273246;
       border-radius: 8px; padding: 9px 10px; font-size: 13px;
     }
-    textarea { min-height: 110px; resize: vertical; }
+    textarea { min-height: 105px; resize: vertical; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
     .card {
       background: #0f141d; border: 1px solid #20293a; border-radius: 10px;
@@ -153,9 +153,17 @@
         </div>
       </div>
 
-      <div style="margin-top:12px;">
-        <label>Match Keywords (one per line)</label>
-        <textarea id="match_keywords"></textarea>
+      <h3 style="margin-top:16px;">Authors, Titles & Keywords (one per line)</h3>
+      <div class="grid">
+        <div><label>Authors ({AUTHOR})</label><textarea id="authors" placeholder="Add author name"></textarea></div>
+        <div><label>Titles ({TITLE})</label><textarea id="titles" placeholder="Add book or product title"></textarea></div>
+        <div><label>Match Keywords</label><textarea id="match_keywords" placeholder="Add keyword"></textarea></div>
+      </div>
+
+      <h3 style="margin-top:16px;">Spintax Pools (one per line)</h3>
+      <div class="grid">
+        <div><label>Comment Pool</label><textarea id="comment_pool" placeholder="{OptionA|OptionB} {TITLE} by {AUTHOR}"></textarea></div>
+        <div><label>Reply Pool</label><textarea id="reply_pool" placeholder="{OptionA|OptionB} {TITLE}"></textarea></div>
       </div>
 
       <div class="row">
@@ -231,6 +239,10 @@
       `;
     }
 
+    function linesToList(id) {
+      return document.getElementById(id).value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    }
+
     function hydrateConfig(cfg) {
       const cp = cfg.comment_panel || {};
       const lp = cfg.like_panel || {};
@@ -248,7 +260,11 @@
       document.getElementById('recheck_interval_sec').value = cfg.recheck_interval_sec ?? 30;
       document.getElementById('max_wait_rounds').value = cfg.max_wait_rounds ?? 3;
       document.getElementById('auto_likes').value = String(Boolean(cfg.auto_likes));
+      document.getElementById('authors').value = (cfg.authors || []).join('\n');
+      document.getElementById('titles').value = (cfg.titles || []).join('\n');
       document.getElementById('match_keywords').value = (cfg.match_keywords || []).join('\n');
+      document.getElementById('comment_pool').value = (cfg.comment_pool || []).join('\n');
+      document.getElementById('reply_pool').value = (cfg.reply_pool || []).join('\n');
       configHydrated = true;
     }
 
@@ -345,7 +361,6 @@
     }
 
     async function saveConfig() {
-      const prev = (currentState && currentState.config) || {};
       const payload = {
         comment_panel: {
           name: 'Comment Panel',
@@ -367,11 +382,11 @@
         recheck_interval_sec: Number(document.getElementById('recheck_interval_sec').value || 30),
         max_wait_rounds: Number(document.getElementById('max_wait_rounds').value || 3),
         auto_likes: document.getElementById('auto_likes').value === 'true',
-        match_keywords: document.getElementById('match_keywords').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean),
-        titles: prev.titles || ['The Pretty Girl Advantage', 'Vibration Code'],
-        authors: prev.authors || ['Mia Zhaivren'],
-        comment_pool: prev.comment_pool || [],
-        reply_pool: prev.reply_pool || [],
+        authors: linesToList('authors'),
+        titles: linesToList('titles'),
+        match_keywords: linesToList('match_keywords'),
+        comment_pool: linesToList('comment_pool'),
+        reply_pool: linesToList('reply_pool'),
       };
       try {
         await apiJson('/api/config', {
