@@ -55,7 +55,7 @@
     .badge.failed { background: #3d1822; color: #fda4af; }
     .logs {
       background: #090c11; border: 1px solid #1e2636; border-radius: 10px;
-      padding: 12px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+      padding: 12px; font-family: Consolas, monospace; font-size: 12px;
       max-height: 460px; overflow: auto; white-space: pre-wrap; line-height: 1.5;
     }
     .toast-wrap { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
@@ -177,139 +177,148 @@
 
   <script>
     (function () {
-      let configHydrated = false;
+      var configHydrated = false;
 
       function toast(msg, isErr) {
         try {
-          const el = document.createElement('div');
-          el.className = 'toast' + (isErr ? ' err' : '');
+          var el = document.createElement("div");
+          el.className = "toast" + (isErr ? " err" : "");
           el.textContent = msg;
-          document.getElementById('toasts').appendChild(el);
+          document.getElementById("toasts").appendChild(el);
           setTimeout(function () { el.remove(); }, 4500);
         } catch (e) {}
       }
 
       function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-          return { '&': '&', '<': '<', '>': '>', '"': '"', "'": ''' }[c];
-        });
+        var str = String(s == null ? "" : s);
+        return str
+          .replace(/&/g, "&")
+          .replace(/</g, "<")
+          .replace(/>/g, ">")
+          .replace(/"/g, """)
+          .replace(/'/g, "'");
       }
 
       function switchTab(name) {
-        document.querySelectorAll('.tab').forEach(function (b) {
-          b.classList.toggle('active', b.getAttribute('data-tab') === name);
-        });
-        document.querySelectorAll('.panel').forEach(function (p) {
-          p.classList.toggle('active', p.id === 'tab-' + name);
-        });
+        var tabs = document.querySelectorAll(".tab");
+        for (var i = 0; i < tabs.length; i++) {
+          tabs[i].classList.toggle("active", tabs[i].getAttribute("data-tab") === name);
+        }
+        var panels = document.querySelectorAll(".panel");
+        for (var j = 0; j < panels.length; j++) {
+          panels[j].classList.toggle("active", panels[j].id === "tab-" + name);
+        }
+      }
+
+      function linesToList(id) {
+        var el = document.getElementById(id);
+        if (!el) return [];
+        var raw = el.value.split("\n");
+        var out = [];
+        for (var i = 0; i < raw.length; i++) {
+          var t = raw[i].replace(/\r/g, "").trim();
+          if (t) out.push(t);
+        }
+        return out;
       }
 
       async function apiJson(url, options) {
-        const res = await fetch(url, options || {});
-        const text = await res.text();
-        let data = {};
-        try {
-          data = JSON.parse(text);
-        } catch (e) {
-          throw new Error('Invalid JSON (' + res.status + ') from ' + url);
+        var res = await fetch(url, options || {});
+        var text = await res.text();
+        var data = {};
+        try { data = JSON.parse(text); } catch (e) {
+          throw new Error("Invalid JSON (" + res.status + ") from " + url);
         }
         if (!res.ok || data.ok === false) {
-          throw new Error(data.error || ('HTTP ' + res.status));
+          throw new Error(data.error || ("HTTP " + res.status));
         }
         return data;
       }
 
       function orderBadge(job) {
-        const st = (job.order_status || '').trim();
-        if (!st) return '';
-        const low = st.toLowerCase();
-        const cls = (low.includes('complete') || low === 'done') ? 'order-done' : 'order-wait';
-        return '<span class="badge ' + cls + '">Order: ' + escapeHtml(st) + '</span>';
+        var st = String(job.order_status || "").trim();
+        if (!st) return "";
+        var low = st.toLowerCase();
+        var cls = (low.indexOf("complete") !== -1 || low === "done") ? "order-done" : "order-wait";
+        return '<span class="badge ' + cls + '">Order: ' + escapeHtml(st) + "</span>";
       }
 
       function renderJobCard(job, kind) {
-        const statusCls = kind === 'done' ? 'done' : (kind === 'failed' ? 'failed' : '');
-        const parts = [];
-        if (job.order_id) parts.push('<span>Order #' + escapeHtml(job.order_id) + '</span>');
-        if (job.found_cid) parts.push('<span>CID: ' + escapeHtml(job.found_cid) + '</span>');
-        if (job.like_quantity) parts.push('<span>Likes: ' + escapeHtml(job.like_quantity) + '</span>');
-        if (job.like_order_id) parts.push('<span>Like Order #' + escapeHtml(job.like_order_id) + '</span>');
-        if (job.updated_at) parts.push('<span>' + escapeHtml(job.updated_at) + '</span>');
-
+        var statusCls = kind === "done" ? "done" : (kind === "failed" ? "failed" : "");
+        var parts = [];
+        if (job.order_id) parts.push("<span>Order #" + escapeHtml(job.order_id) + "</span>");
+        if (job.found_cid) parts.push("<span>CID: " + escapeHtml(job.found_cid) + "</span>");
+        if (job.like_quantity) parts.push("<span>Likes: " + escapeHtml(job.like_quantity) + "</span>");
+        if (job.like_order_id) parts.push("<span>Like Order #" + escapeHtml(job.like_order_id) + "</span>");
+        if (job.updated_at) parts.push("<span>" + escapeHtml(job.updated_at) + "</span>");
         return (
           '<div class="card">' +
             '<div class="card-top">' +
-              '<div class="url">' + escapeHtml(job.url) + '</div>' +
+              '<div class="url">' + escapeHtml(job.url) + "</div>" +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                '<span class="badge ' + statusCls + '">' + escapeHtml(job.status || kind) + '</span>' +
+                '<span class="badge ' + statusCls + '">' + escapeHtml(job.status || kind) + "</span>" +
                 orderBadge(job) +
-              '</div>' +
-            '</div>' +
-            '<div class="meta">' + parts.join('') + '</div>' +
-            '<div class="meta">' + escapeHtml(job.note || '') + '</div>' +
-          '</div>'
+              "</div>" +
+            "</div>" +
+            '<div class="meta">' + parts.join("") + "</div>" +
+            '<div class="meta">' + escapeHtml(job.note || "") + "</div>" +
+          "</div>"
         );
       }
 
-      function linesToList(id) {
-        const el = document.getElementById(id);
-        if (!el) return [];
-        return el.value.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
-      }
-
       function hydrateConfig(cfg) {
-        const cp = cfg.comment_panel || {};
-        const lp = cfg.like_panel || {};
-        document.getElementById('cp_url').value = cp.api_url || '';
-        document.getElementById('cp_key').value = cp.api_key || '';
-        document.getElementById('cp_srv').value = cp.service_id || '';
-        document.getElementById('lp_url').value = lp.api_url || '';
-        document.getElementById('lp_key').value = lp.api_key || '';
-        document.getElementById('lp_srv').value = lp.service_id || '';
-        document.getElementById('likes_min').value = cfg.likes_min != null ? cfg.likes_min : 300;
-        document.getElementById('likes_max').value = cfg.likes_max != null ? cfg.likes_max : 1100;
-        document.getElementById('moq').value = cfg.moq != null ? cfg.moq : 10;
-        document.getElementById('max_comments_scan').value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
-        document.getElementById('wait_before_check_sec').value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 300;
-        document.getElementById('recheck_interval_sec').value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 30;
-        document.getElementById('max_wait_rounds').value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 3;
-        document.getElementById('auto_likes').value = String(Boolean(cfg.auto_likes));
-        document.getElementById('authors').value = (cfg.authors || []).join('\n');
-        document.getElementById('titles').value = (cfg.titles || []).join('\n');
-        document.getElementById('match_keywords').value = (cfg.match_keywords || []).join('\n');
-        document.getElementById('comment_pool').value = (cfg.comment_pool || []).join('\n');
-        document.getElementById('reply_pool').value = (cfg.reply_pool || []).join('\n');
+        var cp = cfg.comment_panel || {};
+        var lp = cfg.like_panel || {};
+        document.getElementById("cp_url").value = cp.api_url || "";
+        document.getElementById("cp_key").value = cp.api_key || "";
+        document.getElementById("cp_srv").value = cp.service_id || "";
+        document.getElementById("lp_url").value = lp.api_url || "";
+        document.getElementById("lp_key").value = lp.api_key || "";
+        document.getElementById("lp_srv").value = lp.service_id || "";
+        document.getElementById("likes_min").value = cfg.likes_min != null ? cfg.likes_min : 300;
+        document.getElementById("likes_max").value = cfg.likes_max != null ? cfg.likes_max : 1100;
+        document.getElementById("moq").value = cfg.moq != null ? cfg.moq : 10;
+        document.getElementById("max_comments_scan").value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
+        document.getElementById("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 300;
+        document.getElementById("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 30;
+        document.getElementById("max_wait_rounds").value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 3;
+        document.getElementById("auto_likes").value = String(Boolean(cfg.auto_likes));
+        document.getElementById("authors").value = (cfg.authors || []).join("\n");
+        document.getElementById("titles").value = (cfg.titles || []).join("\n");
+        document.getElementById("match_keywords").value = (cfg.match_keywords || []).join("\n");
+        document.getElementById("comment_pool").value = (cfg.comment_pool || []).join("\n");
+        document.getElementById("reply_pool").value = (cfg.reply_pool || []).join("\n");
         configHydrated = true;
       }
 
       function renderState(s) {
-        const pill = document.getElementById('pausePill');
-        pill.textContent = s.paused ? 'PAUSED' : 'RUNNING';
-        pill.classList.toggle('paused', Boolean(s.paused));
+        var pill = document.getElementById("pausePill");
+        pill.textContent = s.paused ? "PAUSED" : "RUNNING";
+        pill.classList.toggle("paused", Boolean(s.paused));
 
-        const active = s.active_jobs || [];
-        const pending = s.pending_queue || [];
-        const done = s.done_jobs || [];
-        const failed = s.failed_jobs || [];
+        var active = s.active_jobs || [];
+        var pending = s.pending_queue || [];
+        var done = s.done_jobs || [];
+        var failed = s.failed_jobs || [];
 
-        document.getElementById('statsBar').innerHTML =
-          '<div class="stat">Active: <b>' + active.length + '</b></div>' +
-          '<div class="stat">Pending: <b>' + pending.length + '</b></div>' +
-          '<div class="stat">Done: <b>' + done.length + '</b></div>' +
-          '<div class="stat">Failed: <b>' + failed.length + '</b></div>';
+        document.getElementById("statsBar").innerHTML =
+          '<div class="stat">Active: <b>' + active.length + "</b></div>" +
+          '<div class="stat">Pending: <b>' + pending.length + "</b></div>" +
+          '<div class="stat">Done: <b>' + done.length + "</b></div>" +
+          '<div class="stat">Failed: <b>' + failed.length + "</b></div>";
 
-        document.getElementById('activeJobs').innerHTML = active.length ? active.map(function (j) { return renderJobCard(j, 'active'); }).join('') : '<div class="meta">No active jobs</div>';
-        document.getElementById('pendingJobs').innerHTML = pending.length ? pending.map(function (j) { return renderJobCard(j, 'pending'); }).join('') : '<div class="meta">Queue empty</div>';
-        document.getElementById('doneJobs').innerHTML = done.length ? done.map(function (j) { return renderJobCard(j, 'done'); }).join('') : '<div class="meta">No completed jobs</div>';
-        document.getElementById('failedJobs').innerHTML = failed.length ? failed.map(function (j) { return renderJobCard(j, 'failed'); }).join('') : '<div class="meta">No failed jobs</div>';
-        document.getElementById('logsBox').textContent = (s.logs || []).join('\n');
+        document.getElementById("activeJobs").innerHTML = active.length ? active.map(function (j) { return renderJobCard(j, "active"); }).join("") : '<div class="meta">No active jobs</div>';
+        document.getElementById("pendingJobs").innerHTML = pending.length ? pending.map(function (j) { return renderJobCard(j, "pending"); }).join("") : '<div class="meta">Queue empty</div>';
+        document.getElementById("doneJobs").innerHTML = done.length ? done.map(function (j) { return renderJobCard(j, "done"); }).join("") : '<div class="meta">No completed jobs</div>';
+        document.getElementById("failedJobs").innerHTML = failed.length ? failed.map(function (j) { return renderJobCard(j, "failed"); }).join("") : '<div class="meta">No failed jobs</div>';
+        document.getElementById("logsBox").textContent = (s.logs || []).join("\n");
 
         if (!configHydrated && s.config) hydrateConfig(s.config);
       }
 
       async function refreshState() {
         try {
-          const s = await apiJson('/api/state');
+          var s = await apiJson("/api/state");
           renderState(s);
         } catch (err) {
           toast(err.message, true);
@@ -317,141 +326,116 @@
       }
 
       async function submitJobs() {
-        const raw = document.getElementById('linksInput').value;
-        const links = raw.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
-        if (!links.length) return toast('Paste at least one TikTok link', true);
+        var links = linesToList("linksInput");
+        if (!links.length) return toast("Paste at least one TikTok link", true);
         try {
-          const d = await apiJson('/api/submit_jobs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+          var d = await apiJson("/api/submit_jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ links: links })
           });
-          document.getElementById('linksInput').value = '';
-          toast('Added ' + d.added + ' job(s)');
+          document.getElementById("linksInput").value = "";
+          toast("Added " + d.added + " job(s)");
           refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       }
 
       async function checkComments() {
         try {
-          const d = await apiJson('/api/check_orders', { method: 'POST' });
-          const entries = Object.entries(d.checked || {});
-          toast(entries.length ? 'Order status: ' + entries.map(function (p) { return '#' + p[0] + '=' + p[1]; }).join(', ') : 'No active orders to check');
+          var d = await apiJson("/api/check_orders", { method: "POST" });
+          var entries = Object.entries(d.checked || {});
+          toast(entries.length ? "Order status: " + entries.map(function (p) { return "#" + p[0] + "=" + p[1]; }).join(", ") : "No active orders to check");
           refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       }
 
       async function scanKeyword() {
         try {
-          const d = await apiJson('/api/scan_now', { method: 'POST' });
-          toast('Triggered keyword scan for ' + (d.triggered || 0) + ' job(s)');
+          var d = await apiJson("/api/scan_now", { method: "POST" });
+          toast("Triggered keyword scan for " + (d.triggered || 0) + " job(s)");
           refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       }
 
       async function togglePause() {
         try {
-          const d = await apiJson('/api/pause', { method: 'POST' });
-          toast(d.paused ? 'Paused' : 'Resumed');
+          var d = await apiJson("/api/pause", { method: "POST" });
+          toast(d.paused ? "Paused" : "Resumed");
           refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       }
 
       async function clearDone() {
-        try {
-          await apiJson('/api/clear_done', { method: 'POST' });
-          toast('Done cleared');
-          refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        try { await apiJson("/api/clear_done", { method: "POST" }); toast("Done cleared"); refreshState(); }
+        catch (err) { toast(err.message, true); }
       }
 
       async function clearFailed() {
-        try {
-          await apiJson('/api/clear_failed', { method: 'POST' });
-          toast('Failed cleared');
-          refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        try { await apiJson("/api/clear_failed", { method: "POST" }); toast("Failed cleared"); refreshState(); }
+        catch (err) { toast(err.message, true); }
       }
 
       async function resendFailed() {
-        try {
-          const d = await apiJson('/api/resend_failed', { method: 'POST' });
-          toast('Requeued ' + (d.requeued || 0));
-          refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        try { var d = await apiJson("/api/resend_failed", { method: "POST" }); toast("Requeued " + (d.requeued || 0)); refreshState(); }
+        catch (err) { toast(err.message, true); }
       }
 
       async function saveConfig() {
-        const payload = {
+        var payload = {
           comment_panel: {
-            name: 'Comment Panel',
-            api_url: document.getElementById('cp_url').value.trim(),
-            api_key: document.getElementById('cp_key').value.trim(),
-            service_id: document.getElementById('cp_srv').value.trim()
+            name: "Comment Panel",
+            api_url: document.getElementById("cp_url").value.trim(),
+            api_key: document.getElementById("cp_key").value.trim(),
+            service_id: document.getElementById("cp_srv").value.trim()
           },
           like_panel: {
-            name: 'Like Panel',
-            api_url: document.getElementById('lp_url').value.trim(),
-            api_key: document.getElementById('lp_key').value.trim(),
-            service_id: document.getElementById('lp_srv').value.trim()
+            name: "Like Panel",
+            api_url: document.getElementById("lp_url").value.trim(),
+            api_key: document.getElementById("lp_key").value.trim(),
+            service_id: document.getElementById("lp_srv").value.trim()
           },
-          likes_min: Number(document.getElementById('likes_min').value || 300),
-          likes_max: Number(document.getElementById('likes_max').value || 1100),
-          moq: Number(document.getElementById('moq').value || 10),
-          max_comments_scan: Number(document.getElementById('max_comments_scan').value || 100),
-          wait_before_check_sec: Number(document.getElementById('wait_before_check_sec').value || 300),
-          recheck_interval_sec: Number(document.getElementById('recheck_interval_sec').value || 30),
-          max_wait_rounds: Number(document.getElementById('max_wait_rounds').value || 3),
-          auto_likes: document.getElementById('auto_likes').value === 'true',
-          authors: linesToList('authors'),
-          titles: linesToList('titles'),
-          match_keywords: linesToList('match_keywords'),
-          comment_pool: linesToList('comment_pool'),
-          reply_pool: linesToList('reply_pool')
+          likes_min: Number(document.getElementById("likes_min").value || 300),
+          likes_max: Number(document.getElementById("likes_max").value || 1100),
+          moq: Number(document.getElementById("moq").value || 10),
+          max_comments_scan: Number(document.getElementById("max_comments_scan").value || 100),
+          wait_before_check_sec: Number(document.getElementById("wait_before_check_sec").value || 300),
+          recheck_interval_sec: Number(document.getElementById("recheck_interval_sec").value || 30),
+          max_wait_rounds: Number(document.getElementById("max_wait_rounds").value || 3),
+          auto_likes: document.getElementById("auto_likes").value === "true",
+          authors: linesToList("authors"),
+          titles: linesToList("titles"),
+          match_keywords: linesToList("match_keywords"),
+          comment_pool: linesToList("comment_pool"),
+          reply_pool: linesToList("reply_pool")
         };
         try {
-          await apiJson('/api/config', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+          await apiJson("/api/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
           });
-          toast('Config saved');
+          toast("Config saved");
           refreshState();
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       }
 
-      document.querySelectorAll('.tab').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          switchTab(btn.getAttribute('data-tab'));
+      var tabs = document.querySelectorAll(".tab");
+      for (var i = 0; i < tabs.length; i++) {
+        tabs[i].addEventListener("click", function () {
+          switchTab(this.getAttribute("data-tab"));
         });
-      });
-      document.getElementById('btnCheckCommentsTop').addEventListener('click', checkComments);
-      document.getElementById('btnCheckComments').addEventListener('click', checkComments);
-      document.getElementById('btnScanKeywordTop').addEventListener('click', scanKeyword);
-      document.getElementById('btnScanKeyword').addEventListener('click', scanKeyword);
-      document.getElementById('btnPause').addEventListener('click', togglePause);
-      document.getElementById('btnRefresh').addEventListener('click', refreshState);
-      document.getElementById('btnSubmitJobs').addEventListener('click', submitJobs);
-      document.getElementById('btnClearDone').addEventListener('click', clearDone);
-      document.getElementById('btnClearFailed').addEventListener('click', clearFailed);
-      document.getElementById('btnResendFailed').addEventListener('click', resendFailed);
-      document.getElementById('btnSaveConfig').addEventListener('click', saveConfig);
+      }
+      document.getElementById("btnCheckCommentsTop").addEventListener("click", checkComments);
+      document.getElementById("btnCheckComments").addEventListener("click", checkComments);
+      document.getElementById("btnScanKeywordTop").addEventListener("click", scanKeyword);
+      document.getElementById("btnScanKeyword").addEventListener("click", scanKeyword);
+      document.getElementById("btnPause").addEventListener("click", togglePause);
+      document.getElementById("btnRefresh").addEventListener("click", refreshState);
+      document.getElementById("btnSubmitJobs").addEventListener("click", submitJobs);
+      document.getElementById("btnClearDone").addEventListener("click", clearDone);
+      document.getElementById("btnClearFailed").addEventListener("click", clearFailed);
+      document.getElementById("btnResendFailed").addEventListener("click", resendFailed);
+      document.getElementById("btnSaveConfig").addEventListener("click", saveConfig);
 
       refreshState();
       setInterval(refreshState, 5000);
