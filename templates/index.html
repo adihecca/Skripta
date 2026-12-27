@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MoneyPrinter · TikTok Comment & Boost Studio</title>
+  <title>MoneyPrinter - TikTok Comment & Boost Studio</title>
   <style>
     * { box-sizing: border-box; font-family: Inter, Segoe UI, Arial, sans-serif; }
     body { margin: 0; background: #0c0f14; color: #e8edf5; }
     .topbar {
       display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
-      padding: 14px 18px; background: #131822; border-bottom: 1px solid #222a3a; position: sticky; top: 0; z-index: 20;
+      padding: 14px 18px; background: #131822; border-bottom: 1px solid #222a3a;
+      position: sticky; top: 0; z-index: 20;
     }
     .brand { font-weight: 700; font-size: 16px; display: flex; gap: 10px; align-items: center; }
     .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #1e293b; color: #93c5fd; }
@@ -25,6 +26,8 @@
     button.warn { background: #3b2614; border-color: #7c4a1d; color: #fdba74; }
     button.danger { background: #3a1720; border-color: #7f2438; color: #fda4af; }
     .wrap { max-width: 1240px; margin: 18px auto; padding: 0 16px 40px; }
+    .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; font-size: 13px; }
+    .stat { background: #0f141d; border: 1px solid #20293a; border-radius: 8px; padding: 8px 12px; }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
     .tab { background: #131822; border: 1px solid #222a3a; color: #9aa8be; }
     .tab.active { background: #1d2b44; color: #fff; border-color: #3b82f6; }
@@ -47,8 +50,8 @@
     .meta { font-size: 12px; color: #9aa8be; display: flex; flex-wrap: wrap; gap: 8px; }
     .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e293b; color: #cbd5e1; }
     .badge.done { background: #143628; color: #6ee7b7; }
-    .badge.tops-done { background: #133b2e; color: #34d399; border: 1px solid #10b981; }
-    .badge.tops-wait { background: #372b14; color: #fcd34d; }
+    .badge.order-done { background: #133b2e; color: #34d399; border: 1px solid #10b981; }
+    .badge.order-wait { background: #372b14; color: #fcd34d; }
     .badge.failed { background: #3d1822; color: #fda4af; }
     .logs {
       background: #090c11; border: 1px solid #1e2636; border-radius: 10px;
@@ -58,8 +61,6 @@
     .toast-wrap { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
     .toast { background: #171e2b; border-left: 4px solid #3b82f6; padding: 10px 14px; border-radius: 8px; font-size: 13px; max-width: 380px; }
     .toast.err { border-left-color: #ef4444; }
-    .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; font-size: 13px; }
-    .stat { background: #0f141d; border: 1px solid #20293a; border-radius: 8px; padding: 8px 12px; }
   </style>
 </head>
 <body>
@@ -67,13 +68,13 @@
     <div class="brand">
       <span>MoneyPrinter Studio</span>
       <span id="pausePill" class="pill">RUNNING</span>
-      <span id="apifyPill" class="pill">Apify Mode</span>
+      <span class="pill">Apify Mode</span>
     </div>
     <div class="actions">
-      <button class="warn" onclick="checkOrders()">Check Tops Status</button>
-      <button class="primary" onclick="scanKeyword()">Scan comments for keyword</button>
-      <button onclick="togglePause()">Pause / Resume</button>
-      <button onclick="refreshState()">Refresh</button>
+      <button type="button" class="warn" id="btnCheckCommentsTop">Check Comments</button>
+      <button type="button" class="primary" id="btnScanKeywordTop">Scan comments for keyword</button>
+      <button type="button" id="btnPause">Pause / Resume</button>
+      <button type="button" id="btnRefresh">Refresh</button>
     </div>
   </div>
 
@@ -81,20 +82,20 @@
     <div class="stats" id="statsBar"></div>
 
     <div class="tabs">
-      <button class="tab active" data-tab="jobs" onclick="switchTab('jobs')">Jobs</button>
-      <button class="tab" data-tab="done" onclick="switchTab('done')">Done</button>
-      <button class="tab" data-tab="failed" onclick="switchTab('failed')">Failed</button>
-      <button class="tab" data-tab="logs" onclick="switchTab('logs')">Logs</button>
-      <button class="tab" data-tab="settings" onclick="switchTab('settings')">Settings</button>
+      <button type="button" class="tab active" data-tab="jobs">Jobs</button>
+      <button type="button" class="tab" data-tab="done">Done</button>
+      <button type="button" class="tab" data-tab="failed">Failed</button>
+      <button type="button" class="tab" data-tab="logs">Logs</button>
+      <button type="button" class="tab" data-tab="settings">Settings</button>
     </div>
 
     <section id="tab-jobs" class="panel active">
       <label for="linksInput">TikTok video links (one per line)</label>
       <textarea id="linksInput" placeholder="https://www.tiktok.com/@user/video/1234567890"></textarea>
       <div class="row">
-        <button class="primary" onclick="submitJobs()">Send Comments & Queue</button>
-        <button class="warn" onclick="checkOrders()">Check Tops Status</button>
-        <button onclick="scanKeyword()">Scan comments for keyword</button>
+        <button type="button" class="primary" id="btnSubmitJobs">Send Comments & Queue</button>
+        <button type="button" class="warn" id="btnCheckComments">Check Comments</button>
+        <button type="button" id="btnScanKeyword">Scan comments for keyword</button>
       </div>
       <h3 style="margin-top:18px;">Active Jobs</h3>
       <div id="activeJobs"></div>
@@ -104,15 +105,15 @@
 
     <section id="tab-done" class="panel">
       <div class="row" style="margin-bottom:12px;">
-        <button class="danger" onclick="clearDone()">Clear Done</button>
+        <button type="button" class="danger" id="btnClearDone">Clear Done</button>
       </div>
       <div id="doneJobs"></div>
     </section>
 
     <section id="tab-failed" class="panel">
       <div class="row" style="margin-bottom:12px;">
-        <button class="primary" onclick="resendFailed()">Resend Failed</button>
-        <button class="danger" onclick="clearFailed()">Clear Failed</button>
+        <button type="button" class="primary" id="btnResendFailed">Resend Failed</button>
+        <button type="button" class="danger" id="btnClearFailed">Clear Failed</button>
       </div>
       <div id="failedJobs"></div>
     </section>
@@ -122,7 +123,7 @@
     </section>
 
     <section id="tab-settings" class="panel">
-      <h3>Comment Panel (TopsFollow)</h3>
+      <h3>Comment Panel</h3>
       <div class="grid">
         <div><label>API URL</label><input id="cp_url" /></div>
         <div><label>API Key</label><input id="cp_key" type="password" /></div>
@@ -167,7 +168,7 @@
       </div>
 
       <div class="row">
-        <button class="primary" onclick="saveConfig()">Save Config</button>
+        <button type="button" class="primary" id="btnSaveConfig">Save Config</button>
       </div>
     </section>
   </div>
@@ -175,232 +176,288 @@
   <div class="toast-wrap" id="toasts"></div>
 
   <script>
-    let currentState = null;
-    let configHydrated = false;
+    (function () {
+      let currentState = null;
+      let configHydrated = false;
 
-    function toast(msg, isErr = false) {
-      const el = document.createElement('div');
-      el.className = 'toast' + (isErr ? ' err' : '');
-      el.textContent = msg;
-      document.getElementById('toasts').appendChild(el);
-      setTimeout(() => el.remove(), 4500);
-    }
-
-    async function apiJson(url, options = {}) {
-      const res = await fetch(url, options);
-      const text = await res.text();
-      let data = {};
-      try { data = JSON.parse(text); } catch {
-        throw new Error(`Invalid JSON (${res.status}) from ${url}: ${text.slice(0, 120)}`);
+      function toast(msg, isErr) {
+        try {
+          const el = document.createElement('div');
+          el.className = 'toast' + (isErr ? ' err' : '');
+          el.textContent = msg;
+          document.getElementById('toasts').appendChild(el);
+          setTimeout(() => el.remove(), 4500);
+        } catch (e) {}
       }
-      if (!res.ok || data.ok === false) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      return data;
-    }
 
-    function switchTab(name) {
-      document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-      document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
-    }
-
-    function topsBadge(job) {
-      const st = (job.order_status || '').trim();
-      if (!st) return '';
-      const low = st.toLowerCase();
-      const cls = (low.includes('complete') || low === 'done') ? 'tops-done' : 'tops-wait';
-      return `<span class="badge ${cls}">Tops: ${escapeHtml(st)}</span>`;
-    }
-
-    function escapeHtml(s) {
-      return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&','<':'<','>':'>','"':'"',"'":''' }[c]));
-    }
-
-    function renderJobCard(job, kind) {
-      const statusCls = kind === 'done' ? 'done' : (kind === 'failed' ? 'failed' : '');
-      return `
-        <div class="card">
-          <div class="card-top">
-            <div class="url">${escapeHtml(job.url)}</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <span class="badge ${statusCls}">${escapeHtml(job.status || kind)}</span>
-              ${topsBadge(job)}
-            </div>
-          </div>
-          <div class="meta">
-            ${job.order_id ? `<span>Order #${escapeHtml(job.order_id)}</span>` : ''}
-            ${job.found_cid ? `<span>CID: ${escapeHtml(job.found_cid)}</span>` : ''}
-            ${job.like_quantity ? `<span>Likes: ${escapeHtml(job.like_quantity)}</span>` : ''}
-            ${job.like_order_id ? `<span>Like Order #${escapeHtml(job.like_order_id)}</span>` : ''}
-            ${job.updated_at ? `<span>${escapeHtml(job.updated_at)}</span>` : ''}
-          </div>
-          <div class="meta">${escapeHtml(job.note || '')}</div>
-        </div>
-      `;
-    }
-
-    function linesToList(id) {
-      return document.getElementById(id).value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    }
-
-    function hydrateConfig(cfg) {
-      const cp = cfg.comment_panel || {};
-      const lp = cfg.like_panel || {};
-      document.getElementById('cp_url').value = cp.api_url || '';
-      document.getElementById('cp_key').value = cp.api_key || '';
-      document.getElementById('cp_srv').value = cp.service_id || '';
-      document.getElementById('lp_url').value = lp.api_url || '';
-      document.getElementById('lp_key').value = lp.api_key || '';
-      document.getElementById('lp_srv').value = lp.service_id || '';
-      document.getElementById('likes_min').value = cfg.likes_min ?? 300;
-      document.getElementById('likes_max').value = cfg.likes_max ?? 1100;
-      document.getElementById('moq').value = cfg.moq ?? 10;
-      document.getElementById('max_comments_scan').value = cfg.max_comments_scan ?? 100;
-      document.getElementById('wait_before_check_sec').value = cfg.wait_before_check_sec ?? 300;
-      document.getElementById('recheck_interval_sec').value = cfg.recheck_interval_sec ?? 30;
-      document.getElementById('max_wait_rounds').value = cfg.max_wait_rounds ?? 3;
-      document.getElementById('auto_likes').value = String(Boolean(cfg.auto_likes));
-      document.getElementById('authors').value = (cfg.authors || []).join('\n');
-      document.getElementById('titles').value = (cfg.titles || []).join('\n');
-      document.getElementById('match_keywords').value = (cfg.match_keywords || []).join('\n');
-      document.getElementById('comment_pool').value = (cfg.comment_pool || []).join('\n');
-      document.getElementById('reply_pool').value = (cfg.reply_pool || []).join('\n');
-      configHydrated = true;
-    }
-
-    function renderState(s) {
-      currentState = s;
-      const pill = document.getElementById('pausePill');
-      pill.textContent = s.paused ? 'PAUSED' : 'RUNNING';
-      pill.classList.toggle('paused', Boolean(s.paused));
-
-      const active = s.active_jobs || [];
-      const pending = s.pending_queue || [];
-      const done = s.done_jobs || [];
-      const failed = s.failed_jobs || [];
-
-      document.getElementById('statsBar').innerHTML = `
-        <div class="stat">Active: <b>${active.length}</b></div>
-        <div class="stat">Pending: <b>${pending.length}</b></div>
-        <div class="stat">Done: <b>${done.length}</b></div>
-        <div class="stat">Failed: <b>${failed.length}</b></div>
-      `;
-
-      document.getElementById('activeJobs').innerHTML = active.length ? active.map(j => renderJobCard(j, 'active')).join('') : '<div class="meta">No active jobs</div>';
-      document.getElementById('pendingJobs').innerHTML = pending.length ? pending.map(j => renderJobCard(j, 'pending')).join('') : '<div class="meta">Queue empty</div>';
-      document.getElementById('doneJobs').innerHTML = done.length ? done.map(j => renderJobCard(j, 'done')).join('') : '<div class="meta">No completed jobs</div>';
-      document.getElementById('failedJobs').innerHTML = failed.length ? failed.map(j => renderJobCard(j, 'failed')).join('') : '<div class="meta">No failed jobs</div>';
-      document.getElementById('logsBox').textContent = (s.logs || []).join('\n');
-
-      if (!configHydrated && s.config) hydrateConfig(s.config);
-    }
-
-    async function refreshState() {
-      try {
-        const s = await apiJson('/api/state');
-        renderState(s);
-      } catch (err) {
-        toast(err.message, true);
-      }
-    }
-
-    async function submitJobs() {
-      const raw = document.getElementById('linksInput').value;
-      const links = raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-      if (!links.length) return toast('Paste at least one TikTok link', true);
-      try {
-        const d = await apiJson('/api/submit_jobs', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ links }),
+      function escapeHtml(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+          return { '&': '&', '<': '<', '>': '>', '"': '"', "'": ''' }[c];
         });
-        document.getElementById('linksInput').value = '';
-        toast(`Added ${d.added} job(s)`);
-        refreshState();
-      } catch (err) { toast(err.message, true); }
-    }
+      }
 
-    async function checkOrders() {
-      try {
-        const d = await apiJson('/api/check_orders', { method: 'POST' });
-        const entries = Object.entries(d.checked || {});
-        toast(entries.length ? 'Tops status: ' + entries.map(([k, v]) => `#${k}=${v}`).join(', ') : 'No active orders to check');
-        refreshState();
-      } catch (err) { toast(err.message, true); }
-    }
-
-    async function scanKeyword() {
-      try {
-        const d = await apiJson('/api/scan_now', { method: 'POST' });
-        toast(`Triggered Apify keyword scan for ${d.triggered || 0} job(s)`);
-        refreshState();
-      } catch (err) { toast(err.message, true); }
-    }
-
-    async function togglePause() {
-      try {
-        const d = await apiJson('/api/pause', { method: 'POST' });
-        toast(d.paused ? 'Paused' : 'Resumed');
-        refreshState();
-      } catch (err) { toast(err.message, true); }
-    }
-
-    async function clearDone() {
-      try { await apiJson('/api/clear_done', { method: 'POST' }); toast('Done cleared'); refreshState(); }
-      catch (err) { toast(err.message, true); }
-    }
-
-    async function clearFailed() {
-      try { await apiJson('/api/clear_failed', { method: 'POST' }); toast('Failed cleared'); refreshState(); }
-      catch (err) { toast(err.message, true); }
-    }
-
-    async function resendFailed() {
-      try { const d = await apiJson('/api/resend_failed', { method: 'POST' }); toast(`Requeued ${d.requeued || 0}`); refreshState(); }
-      catch (err) { toast(err.message, true); }
-    }
-
-    async function saveConfig() {
-      const payload = {
-        comment_panel: {
-          name: 'Comment Panel',
-          api_url: document.getElementById('cp_url').value.trim(),
-          api_key: document.getElementById('cp_key').value.trim(),
-          service_id: document.getElementById('cp_srv').value.trim(),
-        },
-        like_panel: {
-          name: 'Like Panel',
-          api_url: document.getElementById('lp_url').value.trim(),
-          api_key: document.getElementById('lp_key').value.trim(),
-          service_id: document.getElementById('lp_srv').value.trim(),
-        },
-        likes_min: Number(document.getElementById('likes_min').value || 300),
-        likes_max: Number(document.getElementById('likes_max').value || 1100),
-        moq: Number(document.getElementById('moq').value || 10),
-        max_comments_scan: Number(document.getElementById('max_comments_scan').value || 100),
-        wait_before_check_sec: Number(document.getElementById('wait_before_check_sec').value || 300),
-        recheck_interval_sec: Number(document.getElementById('recheck_interval_sec').value || 30),
-        max_wait_rounds: Number(document.getElementById('max_wait_rounds').value || 3),
-        auto_likes: document.getElementById('auto_likes').value === 'true',
-        authors: linesToList('authors'),
-        titles: linesToList('titles'),
-        match_keywords: linesToList('match_keywords'),
-        comment_pool: linesToList('comment_pool'),
-        reply_pool: linesToList('reply_pool'),
-      };
-      try {
-        await apiJson('/api/config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+      function switchTab(name) {
+        document.querySelectorAll('.tab').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-tab') === name);
         });
-        toast('Config saved');
-        refreshState();
-      } catch (err) { toast(err.message, true); }
-    }
+        document.querySelectorAll('.panel').forEach(function (p) {
+          p.classList.toggle('active', p.id === 'tab-' + name);
+        });
+      }
 
-    refreshState();
-    setInterval(refreshState, 5000);
+      async function apiJson(url, options) {
+        const res = await fetch(url, options || {});
+        const text = await res.text();
+        let data = {};
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          throw new Error('Invalid JSON (' + res.status + ') from ' + url);
+        }
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.error || ('HTTP ' + res.status));
+        }
+        return data;
+      }
+
+      function orderBadge(job) {
+        const st = (job.order_status || '').trim();
+        if (!st) return '';
+        const low = st.toLowerCase();
+        const cls = (low.includes('complete') || low === 'done') ? 'order-done' : 'order-wait';
+        return '<span class="badge ' + cls + '">Order: ' + escapeHtml(st) + '</span>';
+      }
+
+      function renderJobCard(job, kind) {
+        const statusCls = kind === 'done' ? 'done' : (kind === 'failed' ? 'failed' : '');
+        const parts = [];
+        if (job.order_id) parts.push('<span>Order #' + escapeHtml(job.order_id) + '</span>');
+        if (job.found_cid) parts.push('<span>CID: ' + escapeHtml(job.found_cid) + '</span>');
+        if (job.like_quantity) parts.push('<span>Likes: ' + escapeHtml(job.like_quantity) + '</span>');
+        if (job.like_order_id) parts.push('<span>Like Order #' + escapeHtml(job.like_order_id) + '</span>');
+        if (job.updated_at) parts.push('<span>' + escapeHtml(job.updated_at) + '</span>');
+
+        return (
+          '<div class="card">' +
+            '<div class="card-top">' +
+              '<div class="url">' + escapeHtml(job.url) + '</div>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                '<span class="badge ' + statusCls + '">' + escapeHtml(job.status || kind) + '</span>' +
+                orderBadge(job) +
+              '</div>' +
+            '</div>' +
+            '<div class="meta">' + parts.join('') + '</div>' +
+            '<div class="meta">' + escapeHtml(job.note || '') + '</div>' +
+          '</div>'
+        );
+      }
+
+      function linesToList(id) {
+        const el = document.getElementById(id);
+        if (!el) return [];
+        return el.value.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+      }
+
+      function hydrateConfig(cfg) {
+        const cp = cfg.comment_panel || {};
+        const lp = cfg.like_panel || {};
+        document.getElementById('cp_url').value = cp.api_url || '';
+        document.getElementById('cp_key').value = cp.api_key || '';
+        document.getElementById('cp_srv').value = cp.service_id || '';
+        document.getElementById('lp_url').value = lp.api_url || '';
+        document.getElementById('lp_key').value = lp.api_key || '';
+        document.getElementById('lp_srv').value = lp.service_id || '';
+        document.getElementById('likes_min').value = cfg.likes_min != null ? cfg.likes_min : 300;
+        document.getElementById('likes_max').value = cfg.likes_max != null ? cfg.likes_max : 1100;
+        document.getElementById('moq').value = cfg.moq != null ? cfg.moq : 10;
+        document.getElementById('max_comments_scan').value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
+        document.getElementById('wait_before_check_sec').value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 300;
+        document.getElementById('recheck_interval_sec').value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 30;
+        document.getElementById('max_wait_rounds').value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 3;
+        document.getElementById('auto_likes').value = String(Boolean(cfg.auto_likes));
+        document.getElementById('authors').value = (cfg.authors || []).join('\n');
+        document.getElementById('titles').value = (cfg.titles || []).join('\n');
+        document.getElementById('match_keywords').value = (cfg.match_keywords || []).join('\n');
+        document.getElementById('comment_pool').value = (cfg.comment_pool || []).join('\n');
+        document.getElementById('reply_pool').value = (cfg.reply_pool || []).join('\n');
+        configHydrated = true;
+      }
+
+      function renderState(s) {
+        currentState = s;
+        const pill = document.getElementById('pausePill');
+        pill.textContent = s.paused ? 'PAUSED' : 'RUNNING';
+        pill.classList.toggle('paused', Boolean(s.paused));
+
+        const active = s.active_jobs || [];
+        const pending = s.pending_queue || [];
+        const done = s.done_jobs || [];
+        const failed = s.failed_jobs || [];
+
+        document.getElementById('statsBar').innerHTML =
+          '<div class="stat">Active: <b>' + active.length + '</b></div>' +
+          '<div class="stat">Pending: <b>' + pending.length + '</b></div>' +
+          '<div class="stat">Done: <b>' + done.length + '</b></div>' +
+          '<div class="stat">Failed: <b>' + failed.length + '</b></div>';
+
+        document.getElementById('activeJobs').innerHTML = active.length ? active.map(function (j) { return renderJobCard(j, 'active'); }).join('') : '<div class="meta">No active jobs</div>';
+        document.getElementById('pendingJobs').innerHTML = pending.length ? pending.map(function (j) { return renderJobCard(j, 'pending'); }).join('') : '<div class="meta">Queue empty</div>';
+        document.getElementById('doneJobs').innerHTML = done.length ? done.map(function (j) { return renderJobCard(j, 'done'); }).join('') : '<div class="meta">No completed jobs</div>';
+        document.getElementById('failedJobs').innerHTML = failed.length ? failed.map(function (j) { return renderJobCard(j, 'failed'); }).join('') : '<div class="meta">No failed jobs</div>';
+        document.getElementById('logsBox').textContent = (s.logs || []).join('\n');
+
+        if (!configHydrated && s.config) hydrateConfig(s.config);
+      }
+
+      async function refreshState() {
+        try {
+          const s = await apiJson('/api/state');
+          renderState(s);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function submitJobs() {
+        const raw = document.getElementById('linksInput').value;
+        const links = raw.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+        if (!links.length) return toast('Paste at least one TikTok link', true);
+        try {
+          const d = await apiJson('/api/submit_jobs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ links: links })
+          });
+          document.getElementById('linksInput').value = '';
+          toast('Added ' + d.added + ' job(s)');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function checkComments() {
+        try {
+          const d = await apiJson('/api/check_orders', { method: 'POST' });
+          const entries = Object.entries(d.checked || {});
+          toast(entries.length ? 'Order status: ' + entries.map(function (p) { return '#' + p[0] + '=' + p[1]; }).join(', ') : 'No active orders to check');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function scanKeyword() {
+        try {
+          const d = await apiJson('/api/scan_now', { method: 'POST' });
+          toast('Triggered keyword scan for ' + (d.triggered || 0) + ' job(s)');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function togglePause() {
+        try {
+          const d = await apiJson('/api/pause', { method: 'POST' });
+          toast(d.paused ? 'Paused' : 'Resumed');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function clearDone() {
+        try {
+          await apiJson('/api/clear_done', { method: 'POST' });
+          toast('Done cleared');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function clearFailed() {
+        try {
+          await apiJson('/api/clear_failed', { method: 'POST' });
+          toast('Failed cleared');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function resendFailed() {
+        try {
+          const d = await apiJson('/api/resend_failed', { method: 'POST' });
+          toast('Requeued ' + (d.requeued || 0));
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      async function saveConfig() {
+        const payload = {
+          comment_panel: {
+            name: 'Comment Panel',
+            api_url: document.getElementById('cp_url').value.trim(),
+            api_key: document.getElementById('cp_key').value.trim(),
+            service_id: document.getElementById('cp_srv').value.trim()
+          },
+          like_panel: {
+            name: 'Like Panel',
+            api_url: document.getElementById('lp_url').value.trim(),
+            api_key: document.getElementById('lp_key').value.trim(),
+            service_id: document.getElementById('lp_srv').value.trim()
+          },
+          likes_min: Number(document.getElementById('likes_min').value || 300),
+          likes_max: Number(document.getElementById('likes_max').value || 1100),
+          moq: Number(document.getElementById('moq').value || 10),
+          max_comments_scan: Number(document.getElementById('max_comments_scan').value || 100),
+          wait_before_check_sec: Number(document.getElementById('wait_before_check_sec').value || 300),
+          recheck_interval_sec: Number(document.getElementById('recheck_interval_sec').value || 30),
+          max_wait_rounds: Number(document.getElementById('max_wait_rounds').value || 3),
+          auto_likes: document.getElementById('auto_likes').value === 'true',
+          authors: linesToList('authors'),
+          titles: linesToList('titles'),
+          match_keywords: linesToList('match_keywords'),
+          comment_pool: linesToList('comment_pool'),
+          reply_pool: linesToList('reply_pool')
+        };
+        try {
+          await apiJson('/api/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          toast('Config saved');
+          refreshState();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+
+      document.querySelectorAll('.tab').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          switchTab(btn.getAttribute('data-tab'));
+        });
+      });
+      document.getElementById('btnCheckCommentsTop').addEventListener('click', checkComments);
+      document.getElementById('btnCheckComments').addEventListener('click', checkComments);
+      document.getElementById('btnScanKeywordTop').addEventListener('click', scanKeyword);
+      document.getElementById('btnScanKeyword').addEventListener('click', scanKeyword);
+      document.getElementById('btnPause').addEventListener('click', togglePause);
+      document.getElementById('btnRefresh').addEventListener('click', refreshState);
+      document.getElementById('btnSubmitJobs').addEventListener('click', submitJobs);
+      document.getElementById('btnClearDone').addEventListener('click', clearDone);
+      document.getElementById('btnClearFailed').addEventListener('click', clearFailed);
+      document.getElementById('btnResendFailed').addEventListener('click', resendFailed);
+      document.getElementById('btnSaveConfig').addEventListener('click', saveConfig);
+
+      refreshState();
+      setInterval(refreshState, 5000);
+    })();
   </script>
 </body>
 </html>
