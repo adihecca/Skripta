@@ -27,16 +27,19 @@ MAX_SCAN_FAILS = 4
 MIN_MOQ = 10
 DEFAULT_MAX_COMMENTS_SCAN = 100
 
+CANCEL_STATES = ("cancel", "cancelled", "canceled", "fail", "failed", "error", "refund")
+
 APIFY_ACTOR_ID = os.environ.get("APIFY_ACTOR_ID", "clockworks~tiktok-comments-scraper").strip()
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "").strip()
 
 NUMERIC_KEYS = {
     "wait_before_check_sec", "recheck_interval_sec", "max_wait_rounds", "panel_status_poll_sec",
     "max_check_window_sec", "batch_size", "moq", "likes_min", "likes_max", "delay_sec",
-    "max_comments_scan",
+    "max_comments_scan", "like_verify_sec", "like_max_attempts",
 }
 BOOL_KEYS = {"auto_likes", "allow_dom_cid_likes", "auto_replies", "wait_for_delivery"}
 LIST_KEYS = {"match_keywords", "titles", "authors", "comment_pool", "reply_pool"}
+STR_KEYS = {"like_link_param", "like_username_param", "like_link_style"}
 
 HOMOGLYPH_MAP = str.maketrans({
     "а": "a", "е": "e", "і": "i", "ï": "i", "î": "i", "í": "i",
@@ -70,6 +73,10 @@ DEFAULT_STATE = {
         "auto_likes": True,
         "allow_dom_cid_likes": True,
         "like_link_param": "comment_id",
+        "like_username_param": "username",
+        "like_link_style": "separate",
+        "like_verify_sec": 15,
+        "like_max_attempts": 3,
         "auto_replies": False,
         "wait_for_delivery": True,
         "wait_before_check_sec": 20,
@@ -267,11 +274,11 @@ def fetch_comments_via_apify(video_url: str, max_comments: int = 100) -> list[di
         if not isinstance(item, dict) or item.get("errorCode"):
             continue
         results.append({
-            "cid": str(item.get("cid") or ""),
+            "cid": str(item.get("cid") or "").strip(),
             "text": str(item.get("text") or ""),
             "likes": parse_count(item.get("diggCount")),
             "replies": parse_count(item.get("replyCommentTotal")),
-            "username": str(item.get("uniqueId") or ""),
+            "username": str(item.get("uniqueId") or item.get("author") or "").strip().lstrip("@"),
         })
     return results
 
@@ -314,6 +321,50 @@ def refresh_order_status(job: dict, cfg: dict) -> str:
         job["updated_at"] = now_str()
         save_state_unlocked()
     return status
+
+
+def build_like_payload(cfg: dict, video_url: str, cid: str, username: str) -> tuple[str, dict]:
+    """Vrati (link, dodatna polja). Panelu za lajk komentara treba i autor komentara."""
+    param = (cfg.get("like_link_param") or "comment_id").strip() or "comment_id"
+    uparam = (cfg.get("like_username_param") or "username").strip()
+    style = (cfg.get("like_link_style") or "separate").strip()
+    username = (username or "").strip().lstrip("@")
+
+    if style == "query":
+        sep = "&" if "?" in video_url else "?"
+        link = f"{video_url}{sep}{param}={cid}"
+        if username and uparam:
+            link += f"&{uparam}={username}"
+        return link, {}
+
+    payload = {param: cid}
+    if username and uparam:
+        payload[uparam] = username
+        if uparam != "comment_username":
+            payload["comment_username"] = username
+        if uparam != "user":
+            payload["user"] = username
+    return video_url, payload
+
+
+def wait_like_status(lp: dict, order_id: str, cfg: dict) -> tuple[str, bool]:
+    """Kratko prati status lajk narudžbe. Vrati (status, ok)."""
+    deadline = time.time() + max(5, int(cfg.get("like_verify_sec") or 15))
+    last = ""
+    while time.time() < deadline:
+        time.sleep(3)
+        try:
+            res = panel_api(lp["api_url"], lp["api_key"], {"action": "status", "order": order_id})
+        except Exception as exc:
+            last = f"status_error: {exc}"
+            continue
+        last = str(res.get("status") or res.get("order_status") or "").strip()
+        low = last.lower()
+        if "complete" in low or "partial" in low:
+            return last, True
+        if any(k in low for k in CANCEL_STATES):
+            return last, False
+    return last or "pending", True
 
 
 def _move_job(job: dict, to_bucket: str, status: str, note: str):
@@ -359,7 +410,7 @@ def process_job(job: dict):
                 job["order_status"] = "Pending"
                 job["sent_comments"] = comments
                 job["order_total"] = len(comments)
-                job["order_delivered"] = parse_count(res.get("start_count")) and 0 or 0
+                job["order_delivered"] = 0
                 job["delivery_known"] = False
                 job["title_variant"] = title
                 job["status"] = "waiting_for_comments"
@@ -414,40 +465,74 @@ def process_job(job: dict):
             return
 
         with_replies = [c for c in matched if parse_count(c.get("replies")) > 0]
-        if with_replies:
-            best = max(with_replies, key=lambda c: (parse_count(c.get("replies")), parse_count(c.get("likes"))))
-            pick_reason = f"most_replies={best.get('replies', 0)}"
-        else:
-            best = max(matched, key=lambda c: parse_count(c.get("likes")))
-            pick_reason = "fallback_keyword_match (0 replies)"
+        pool_src = with_replies or matched
 
-        cid = best.get("cid", "")
-        if not cfg.get("auto_likes") or not cid:
-            _move_job(job, "done_jobs", "done", f"Matched cid={cid} ({pick_reason}, auto_likes off)")
+        # Bez cid-a se ne može lajkati, a bez username panela najčešće canceluje.
+        candidates = [c for c in pool_src if c.get("cid")]
+        if not candidates:
+            _move_job(job, "failed_jobs", "failed", "Keyword matched but Apify returned no comment id (cid)")
+            return
+        candidates.sort(
+            key=lambda c: (1 if c.get("username") else 0, parse_count(c.get("replies")), parse_count(c.get("likes"))),
+            reverse=True,
+        )
+        attempts = max(1, int(cfg.get("like_max_attempts") or 3))
+        candidates = candidates[:attempts]
+
+        if not cfg.get("auto_likes"):
+            best = candidates[0]
+            _move_job(job, "done_jobs", "done",
+                      f"Matched cid={best.get('cid')} @{best.get('username') or '?'} (auto_likes off)")
             return
 
         qty, qty_reason = compute_like_quantity(cfg)
         lp = cfg["like_panel"]
         if not lp.get("api_url") or not lp.get("api_key") or not lp.get("service_id"):
-            _move_job(job, "failed_jobs", "failed", f"Found cid={cid}, missing Like Panel config")
+            _move_job(job, "failed_jobs", "failed", f"Found {len(candidates)} keyword comment(s), missing Like Panel config")
             return
 
-        param = cfg.get("like_link_param") or "comment_id"
-        like_res = panel_api(lp["api_url"], lp["api_key"], {
-            "action": "add",
-            "service": job.get("like_service") or lp["service_id"],
-            "link": url,
-            param: cid,
-            "quantity": qty,
-        })
-        with lock:
-            job["found_cid"] = cid
-            job["found_username"] = best.get("username", "")
-            job["like_quantity"] = qty
-            job["like_order_id"] = str(like_res.get("order") or "")
-            job["found_text"] = (best.get("text") or "")[:160]
-        _move_job(job, "done_jobs", "done", f"Liked cid={cid} qty={qty} ({pick_reason}, {qty_reason}) order=#{job['like_order_id']}")
-        add_log(f"LIKED {url} cid={cid} qty={qty} ({pick_reason})", True)
+        tried, last_status = [], ""
+        for cand in candidates:
+            cid = cand.get("cid")
+            uname = cand.get("username") or ""
+            link, extra = build_like_payload(cfg, url, cid, uname)
+            _set_job(job, found_cid=cid, found_username=uname, found_text=(cand.get("text") or "")[:160],
+                     like_quantity=qty, status="liking",
+                     note=f"Like order for @{uname or '?'} cid={cid} qty={qty} — verifying…")
+            try:
+                like_res = panel_api(lp["api_url"], lp["api_key"], {
+                    "action": "add",
+                    "service": job.get("like_service") or lp["service_id"],
+                    "link": link,
+                    "quantity": qty,
+                    **extra,
+                })
+            except Exception as exc:
+                last_status = f"add_error: {exc}"
+                tried.append(f"cid={cid}: {last_status}")
+                add_log(f"Like add failed for {url} cid={cid}: {exc}", True)
+                continue
+
+            oid = str(like_res.get("order") or "")
+            final, ok = wait_like_status(lp, oid, cfg)
+            last_status = final
+            tried.append(f"cid={cid} @{uname or '?'} order=#{oid} -> {final}")
+            add_log(f"Like order #{oid} for cid={cid} @{uname or '?'} -> {final}", True)
+
+            if ok:
+                with lock:
+                    job["like_order_id"] = oid
+                    job["found_cid"] = cid
+                    job["found_username"] = uname
+                _move_job(job, "done_jobs", "done",
+                          f"Liked cid={cid} @{uname or '?'} qty={qty} (order #{oid}, status {final}, {qty_reason})")
+                return
+
+            add_log(f"Canceled by panel for cid={cid} @{uname or '?'}, trying next comment", True)
+
+        _move_job(job, "failed_jobs", "failed",
+                  f"All {len(tried)} like attempt(s) rejected (last: {last_status}) | " + " ; ".join(tried)[:300])
+        add_log(f"FAILED {url}: all like attempts rejected", True)
     except Exception as exc:
         add_log(f"ERROR on {url}: {exc}", True)
         fails = int(job.get("scan_fails") or 0) + 1
@@ -607,12 +692,20 @@ def api_config():
             if k in data:
                 v = data[k]
                 cfg[k] = (v.lower() == "true") if isinstance(v, str) else bool(v)
+        for k in STR_KEYS:
+            if k in data:
+                cfg[k] = str(data[k] or "").strip()
         for k in NUMERIC_KEYS:
             if k in data:
                 try:
                     cfg[k] = int(float(data[k]))
                 except (TypeError, ValueError):
                     pass
+        cfg["like_link_param"] = cfg.get("like_link_param") or "comment_id"
+        cfg["like_username_param"] = cfg.get("like_username_param") or "username"
+        cfg["like_link_style"] = cfg.get("like_link_style") if cfg.get("like_link_style") in ("separate", "query") else "separate"
+        cfg["like_verify_sec"] = max(5, min(120, int(cfg.get("like_verify_sec") or 15)))
+        cfg["like_max_attempts"] = max(1, min(10, int(cfg.get("like_max_attempts") or 3)))
         cfg["moq"] = max(MIN_MOQ, min(200, int(cfg.get("moq") or MIN_MOQ)))
         cfg["batch_size"] = max(1, min(MAX_BATCH_SIZE, int(cfg.get("batch_size") or DEFAULT_BATCH_SIZE)))
         cfg["likes_min"] = max(10, int(cfg.get("likes_min") or 300))
@@ -638,7 +731,6 @@ def api_submit_jobs():
 @app.route("/api/check_orders", methods=["POST"])
 @app.route("/api/check_comments", methods=["POST"])
 def api_check_orders():
-    """Osvježi status narudžbi I odmah ubaci sken video komentara."""
     data = request.get_json(silent=True) or {}
     do_scan = data.get("scan", True)
     with lock:
