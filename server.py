@@ -279,6 +279,18 @@ def panel_api(url: str, key: str, payload: dict) -> dict:
     return data
 
 
+def refresh_order_status_unlocked(job: dict, cfg: dict) -> str:
+    order_id = str(job.get("order_id") or "").strip()
+    cp = cfg.get("comment_panel") or {}
+    if not order_id or not cp.get("api_url") or not cp.get("api_key"):
+        return str(job.get("order_status") or "")
+    res = panel_api(cp["api_url"], cp["api_key"], {"action": "status", "order": order_id})
+    status = str(res.get("status") or res.get("order_status") or "Unknown").strip()
+    job["order_status"] = status
+    job["updated_at"] = now_str()
+    return status
+
+
 def _move_job(job: dict, to_bucket: str, status: str, note: str):
     nonce = job.get("created_nonce")
     with lock:
@@ -296,7 +308,6 @@ def process_job(job: dict):
         cfg = copy.deepcopy(state["config"])
     url = job["url"]
     try:
-        # 1. Pošalji komentare preko comment_panel i čekaj tvoj ručni/kupljeni reply
         if not job.get("order_id"):
             cp = cfg["comment_panel"]
             if not cp.get("api_url") or not cp.get("api_key") or not cp.get("service_id"):
@@ -312,18 +323,25 @@ def process_job(job: dict):
             wait_sec = max(10, int(cfg.get("wait_before_check_sec") or 300))
             with lock:
                 job["order_id"] = str(res.get("order") or "")
+                job["order_status"] = "Pending"
                 job["sent_comments"] = comments
                 job["title_variant"] = title
                 job["status"] = "waiting_manual_reply"
-                job["note"] = f"Comments sent (#{job['order_id']}). Waiting for replies ({wait_sec}s) or manual /api/scan_now"
+                job["note"] = f"Comments sent (#{job['order_id']}). Waiting for replies ({wait_sec}s) or Scan comments for keyword"
                 job["next_check_at"] = time.time() + wait_sec
                 save_state_unlocked()
             add_log(f"Sent comments to {url} (order #{job['order_id']}), waiting for replies", True)
             return
 
-        # 2. Skrejpaj komentare preko Apifyja
+        with lock:
+            try:
+                tops_status = refresh_order_status_unlocked(job, cfg)
+                save_state_unlocked()
+            except Exception:
+                tops_status = str(job.get("order_status") or "")
+
         all_comments = fetch_comments_via_apify(url, int(cfg.get("max_comments_scan") or 100))
-        add_log(f"Apify scanned {len(all_comments)} comments on {url}")
+        add_log(f"Apify scanned {len(all_comments)} comments on {url} (Tops: {tops_status or 'n/a'})")
         matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
         if not matched:
             job["wait_rounds"] = int(job.get("wait_rounds") or 0) + 1
@@ -336,21 +354,19 @@ def process_job(job: dict):
                     save_state_unlocked()
             return
 
-        # 3. Prvo traži komentar sa NAJVIŠE replyja; ako nijedan nema reply, uzmi bilo koji drugi sa keywordom
         with_replies = [c for c in matched if parse_count(c.get("replies")) > 0]
         if with_replies:
             best = max(with_replies, key=lambda c: (parse_count(c.get("replies")), parse_count(c.get("likes"))))
             pick_reason = f"most_replies={best.get('replies', 0)}"
         else:
             best = max(matched, key=lambda c: parse_count(c.get("likes")))
-            pick_reason = f"fallback_keyword_match (0 replies)"
+            pick_reason = "fallback_keyword_match (0 replies)"
 
         cid = best.get("cid", "")
         if not cfg.get("auto_likes") or not cid:
             _move_job(job, "done_jobs", "done", f"Matched cid={cid} ({pick_reason}, auto_likes off)")
             return
 
-        # 4. Boosta lajkove u rasponu likes_min - likes_max (default 300 - 1100)
         qty, qty_reason = compute_like_quantity(cfg)
         lp = cfg["like_panel"]
         if not lp.get("api_url") or not lp.get("api_key") or not lp.get("service_id"):
@@ -417,6 +433,7 @@ def _enqueue_links(raw_links, extra: dict | None = None) -> int:
                 "url": url,
                 "status": "queued",
                 "order_id": "",
+                "order_status": "",
                 "like_order_id": "",
                 "found_cid": "",
                 "found_username": "",
@@ -492,6 +509,26 @@ def api_submit_jobs():
     return jsonify({"ok": True, "added": added})
 
 
+@app.route("/api/check_orders", methods=["POST"])
+def api_check_orders():
+    with lock:
+        cfg = copy.deepcopy(state["config"])
+        checked = {}
+        errors = []
+        for j in state["active_jobs"]:
+            oid = str(j.get("order_id") or "").strip()
+            if not oid:
+                continue
+            try:
+                st = refresh_order_status_unlocked(j, cfg)
+                checked[oid] = st
+            except Exception as exc:
+                errors.append(f"#{oid}: {exc}")
+        save_state_unlocked()
+    add_log(f"Checked Tops status for {len(checked)} order(s)", True)
+    return jsonify({"ok": True, "checked": checked, "errors": errors})
+
+
 @app.route("/api/scan_now", methods=["POST"])
 def api_scan_now():
     with lock:
@@ -499,10 +536,10 @@ def api_scan_now():
         for j in state["active_jobs"]:
             if j.get("order_id"):
                 j["next_check_at"] = 0
-                j["note"] = "Manual scan triggered"
+                j["note"] = "Manual keyword scan triggered"
                 count += 1
         save_state_unlocked()
-    add_log(f"Triggered immediate Apify scan for {count} waiting job(s)", True)
+    add_log(f"Triggered Scan comments for keyword on {count} job(s)", True)
     return jsonify({"ok": True, "triggered": count})
 
 
