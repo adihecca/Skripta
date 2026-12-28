@@ -21,11 +21,12 @@ app.config["JSON_SORT_KEYS"] = False
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(BASE_DIR, "state.json"))
 
-DEFAULT_BATCH_SIZE = 20
-MAX_BATCH_SIZE = 50
+STATE_VERSION = 2
+DEFAULT_BATCH_SIZE = 100
+MAX_BATCH_SIZE = 500
 MAX_SCAN_FAILS = 4
 MIN_MOQ = 10
-MAX_MOQ = 60
+MAX_MOQ = 200
 DEFAULT_MAX_COMMENTS_SCAN = 100
 PARK_SEC = 86400
 
@@ -72,6 +73,7 @@ HTTP.mount("https://", _adapter)
 HTTP.mount("http://", _adapter)
 
 DEFAULT_STATE = {
+    "version": STATE_VERSION,
     "paused": False,
     "alert": "",
     "alert_at": "",
@@ -178,18 +180,28 @@ def _fresh_stats() -> dict:
 
 def load_state() -> dict:
     merged = copy.deepcopy(DEFAULT_STATE)
+    loaded_version = 0
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
-                merged.update({k: v for k, v in loaded.items() if k != "config"})
+                loaded_version = int(loaded.get("version") or 0)
+                merged.update({k: v for k, v in loaded.items() if k not in ("config", "version")})
                 lc = loaded.get("config") or {}
                 merged["config"] = {**DEFAULT_STATE["config"], **lc}
                 for pkey in ("comment_panel", "like_panel", "reply_panel"):
                     merged["config"][pkey] = _merge_panel(DEFAULT_STATE["config"][pkey], lc.get(pkey))
         except Exception as exc:
             print(f"[WARN] Could not load state.json: {exc}", flush=True)
+    # migracija: stari state je imao batch 20 -> diži na 100 jednom
+    if loaded_version < 2:
+        try:
+            if int(merged["config"].get("batch_size") or 0) < DEFAULT_BATCH_SIZE:
+                merged["config"]["batch_size"] = DEFAULT_BATCH_SIZE
+        except (TypeError, ValueError):
+            merged["config"]["batch_size"] = DEFAULT_BATCH_SIZE
+    merged["version"] = STATE_VERSION
     for bucket in ("active_jobs", "pending_queue", "done_jobs", "failed_jobs", "logs"):
         if not isinstance(merged.get(bucket), list):
             merged[bucket] = []
@@ -469,7 +481,7 @@ def _move_job(job: dict, to_bucket: str, status: str, note: str):
         job["updated_at"] = now_str()
         job["next_check_at"] = 0
         state[to_bucket].insert(0, job)
-        state[to_bucket] = state[to_bucket][:200]
+        state[to_bucket] = state[to_bucket][:500]
         save_state_unlocked()
         _bump_stat("done" if status == "done" else "failed")
 
@@ -958,6 +970,43 @@ def api_pause():
         paused = state["paused"]
         save_state_unlocked()
     return jsonify({"ok": True, "paused": paused})
+
+
+@app.route("/api/clear_jobs", methods=["POST"])
+@app.route("/api/clear_active", methods=["POST"])
+@app.route("/api/kill_active", methods=["POST"])
+@app.route("/api/kill_jobs", methods=["POST"])
+def api_clear_jobs():
+    """Ubija SVE aktivne i pending jobove odmah. mode=unsent -> čuva one sa poslanim komentarima."""
+    data = request.get_json(silent=True) or {}
+    mode = str(data.get("mode") or "all").lower()
+    with lock:
+        if mode == "unsent":
+            keep = [j for j in state["active_jobs"] if j.get("order_id")]
+            killed = len(state["active_jobs"]) - len(keep) + len(state["pending_queue"])
+            state["active_jobs"] = keep
+        else:
+            killed = len(state["active_jobs"]) + len(state["pending_queue"])
+            state["active_jobs"] = []
+        state["pending_queue"] = []
+        save_state_unlocked()
+    add_log(f"Cleared {killed} job(s) (mode={mode})", True)
+    return jsonify({"ok": True, "cleared": killed, "mode": mode})
+
+
+@app.route("/api/kill_job", methods=["POST"])
+def api_kill_job():
+    data = request.get_json(silent=True) or {}
+    nonce = str(data.get("nonce") or "")
+    with lock:
+        before = len(state["active_jobs"]) + len(state["pending_queue"])
+        state["active_jobs"] = [j for j in state["active_jobs"] if j.get("created_nonce") != nonce]
+        state["pending_queue"] = [j for j in state["pending_queue"] if j.get("created_nonce") != nonce]
+        killed = before - (len(state["active_jobs"]) + len(state["pending_queue"]))
+        save_state_unlocked()
+    if killed:
+        add_log("Killed 1 job", True)
+    return jsonify({"ok": True, "killed": killed})
 
 
 @app.route("/api/clear_done", methods=["POST"])
