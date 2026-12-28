@@ -12,21 +12,25 @@
       padding: 14px 18px; background: #131822; border-bottom: 1px solid #222a3a;
       position: sticky; top: 0; z-index: 20;
     }
-    .brand { font-weight: 700; font-size: 16px; display: flex; gap: 10px; align-items: center; }
+    .brand { font-weight: 700; font-size: 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #1e293b; color: #93c5fd; }
     .pill.paused { background: #3f1d24; color: #fda4af; }
     .pill.bal { background: #0f2419; color: #6ee7b7; font-variant-numeric: tabular-nums; }
     .pill.bal.low { background: #3a1720; color: #fda4af; }
     .pill.bal.err { background: #372b14; color: #fcd34d; }
+    .pill.apify-ok { background: #0f2419; color: #6ee7b7; }
+    .pill.apify-bad { background: #3a1720; color: #fda4af; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; }
     button {
       background: #1d2636; color: #e8edf5; border: 1px solid #2f3d56; border-radius: 8px;
       padding: 8px 12px; font-size: 13px; cursor: pointer; font-weight: 600;
     }
     button:hover { background: #263348; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
     button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
     button.primary:hover { background: #1d4ed8; }
     button.warn { background: #3b2614; border-color: #7c4a1d; color: #fdba74; }
+    button.warn:hover { background: #4a3018; }
     button.danger { background: #3a1720; border-color: #7f2438; color: #fda4af; }
     button.danger:hover { background: #4a1c28; }
     button.mini { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
@@ -40,6 +44,7 @@
     .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; font-size: 13px; }
     .stat { background: #0f141d; border: 1px solid #20293a; border-radius: 8px; padding: 8px 12px; }
     .stat.hi { border-color: #10b981; color: #6ee7b7; }
+    .stat.ready { border-color: #10b981; color: #34d399; }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
     .tab { background: #131822; border: 1px solid #222a3a; color: #9aa8be; }
     .tab.active { background: #1d2b44; color: #fff; border-color: #3b82f6; }
@@ -57,9 +62,10 @@
       background: #0f141d; border: 1px solid #20293a; border-radius: 10px;
       padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px;
     }
+    .card.ready { border-color: #10603f; }
     .card-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
     .url { font-weight: 600; font-size: 13px; word-break: break-all; color: #dbeafe; }
-    .meta { font-size: 12px; color: #9aa8be; display: flex; flex-wrap: wrap; gap: 8px; }
+    .meta { font-size: 12px; color: #9aa8be; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e293b; color: #cbd5e1; }
     .badge.done { background: #143628; color: #6ee7b7; }
     .badge.ready { background: #133b2e; color: #34d399; border: 1px solid #10b981; }
@@ -68,15 +74,22 @@
     .badge.wait { background: #372b14; color: #fcd34d; }
     .badge.scan { background: #172554; color: #93c5fd; border: 1px solid #3b82f6; }
     .badge.failed { background: #3d1822; color: #fda4af; }
+    .badge.fails { background: #3a1720; color: #fda4af; }
     .progress { font-size: 12px; color: #fcd34d; }
     .logs {
       background: #090c11; border: 1px solid #1e2636; border-radius: 10px;
       padding: 12px; font-family: Consolas, monospace; font-size: 12px;
       max-height: 460px; overflow: auto; white-space: pre-wrap; line-height: 1.5;
     }
+    .hint { font-size: 12px; color: #6b7a90; margin-top: 4px; }
     .toast-wrap { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
     .toast { background: #171e2b; border-left: 4px solid #3b82f6; padding: 10px 14px; border-radius: 8px; font-size: 13px; max-width: 380px; }
     .toast.err { border-left-color: #ef4444; }
+    .copybtn {
+      background: transparent; border: 1px solid #2f3d56; color: #93c5fd;
+      padding: 1px 6px; font-size: 11px; border-radius: 5px; cursor: pointer; font-weight: 600;
+    }
+    .copybtn:hover { background: #1d2636; }
   </style>
 </head>
 <body>
@@ -84,6 +97,7 @@
     <div class="brand">
       <span>MoneyPrinter Studio</span>
       <span id="pausePill" class="pill">RUNNING</span>
+      <span id="apifyPill" class="pill">APIFY: ?</span>
       <span class="pill bal" id="balComment">C: ?</span>
       <span class="pill bal" id="balLike">L: ?</span>
     </div>
@@ -119,8 +133,16 @@
         <button type="button" class="primary" id="btnSubmitJobs" data-action="submitJobs">Send Comments &amp; Queue</button>
         <button type="button" class="warn" id="btnCheckComments" data-action="checkComments">Check Comments</button>
         <button type="button" id="btnScanKeyword" data-action="scanKeyword">Scan comments for keyword</button>
-        <button type="button" class="danger" id="btnClearJobs" data-action="clearJobs">Clear jobs</button>
       </div>
+      <div class="row">
+        <button type="button" class="danger" id="btnClearUnsent" data-action="clearUnsent">Clear unsent only</button>
+        <button type="button" class="danger" id="btnClearJobs" data-action="clearJobs">Clear all jobs</button>
+      </div>
+      <div class="hint">
+        Flow: comments go out first → order is watched → when the order is done (or you toggle auto scan) hit
+        <b>Scan comments for keyword</b>. Apify skenira do 30 videa u jednom pozivu; na match se šalje lajk order.
+      </div>
+
       <h3 style="margin-top:18px;">Active Jobs</h3>
       <div id="activeJobs"></div>
       <h3 style="margin-top:18px;">Pending Queue</h3>
@@ -170,27 +192,45 @@
         <div><label>Like Verify (sec)</label><input id="like_verify_sec" type="number" /></div>
         <div><label>Like Max Attempts</label><input id="like_max_attempts" type="number" /></div>
       </div>
+      <div class="hint">Like attempts = koliko različitih matchanih komentara se pokušava prije nego se video parkira.</div>
+
+      <h3 style="margin-top:16px;">Reply Panel (optional)</h3>
+      <div class="grid">
+        <div><label>API URL</label><input id="rp_url" autocomplete="off" /></div>
+        <div><label>API Key</label><input id="rp_key" type="password" autocomplete="off" /></div>
+        <div><label>Service ID</label><input id="rp_srv" autocomplete="off" /></div>
+      </div>
 
       <h3 style="margin-top:16px;">Matching &amp; Boost Rules</h3>
       <div class="grid">
         <div><label>Likes Min</label><input id="likes_min" type="number" /></div>
         <div><label>Likes Max</label><input id="likes_max" type="number" /></div>
-        <div><label>MOQ Comments</label><input id="moq" type="number" /></div>
-        <div><label>Batch Size (max active jobs)</label><input id="batch_size" type="number" /></div>
-        <div><label>Max Comments Scan (Apify)</label><input id="max_comments_scan" type="number" /></div>
+        <div><label>MOQ Comments (10–200)</label><input id="moq" type="number" /></div>
+        <div><label>Batch Size (max active jobs, 1–500)</label><input id="batch_size" type="number" /></div>
+        <div><label>Max Comments Scan (Apify, 10–500)</label><input id="max_comments_scan" type="number" /></div>
         <div><label>Wait Before First Check (sec)</label><input id="wait_before_check_sec" type="number" /></div>
+        <div><label>Status Poll (sec)</label><input id="status_poll_sec" type="number" /></div>
         <div><label>Recheck Interval (sec)</label><input id="recheck_interval_sec" type="number" /></div>
+        <div><label>Panel Status Poll (sec)</label><input id="panel_status_poll_sec" type="number" /></div>
+        <div><label>Max Check Window (sec)</label><input id="max_check_window_sec" type="number" /></div>
         <div><label>Max Wait Rounds</label><input id="max_wait_rounds" type="number" /></div>
+        <div><label>Delay (sec)</label><input id="delay_sec" type="number" /></div>
         <div><label>Auto Likes</label>
           <select id="auto_likes">
             <option value="true">Enabled</option>
             <option value="false">Disabled</option>
           </select>
         </div>
-        <div><label>Wait Until All Comments Delivered</label>
-          <select id="wait_for_delivery">
+        <div><label>Allow DOM CID Likes</label>
+          <select id="allow_dom_cid_likes">
             <option value="true">Enabled</option>
             <option value="false">Disabled</option>
+          </select>
+        </div>
+        <div><label>Auto Scan When Order Done</label>
+          <select id="auto_scan_when_done">
+            <option value="false">Disabled</option>
+            <option value="true">Enabled</option>
           </select>
         </div>
       </div>
@@ -201,6 +241,7 @@
         <div><label>Titles ({TITLE})</label><textarea id="titles" placeholder="Add book or product title"></textarea></div>
         <div><label>Match Keywords</label><textarea id="match_keywords" placeholder="Add keyword"></textarea></div>
       </div>
+      <div class="hint">Ako je Match Keywords prazan, koriste se Titles + Authors + poslani komentari kao fallback.</div>
 
       <h3 style="margin-top:16px;">Spintax Pools (one per line)</h3>
       <div class="grid">
@@ -211,6 +252,7 @@
       <div class="row">
         <button type="button" class="primary" id="btnSaveConfig" data-action="saveConfig">Save Config</button>
         <button type="button" id="btnBalances" data-action="refreshBalances">Check Balances</button>
+        <button type="button" class="warn" id="btnHealth" data-action="refreshHealth">Check Apify</button>
       </div>
     </section>
   </div>
@@ -224,7 +266,9 @@
       var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
       var configHydrated = false;
       var pollTimer = null;
+      var healthTimer = null;
       var clockBase = null;
+      var MAX_SCAN_FAILS = 4;
 
       var STATUS_LABELS = {
         queued: "queued",
@@ -300,6 +344,17 @@
         return data;
       }
 
+      function copyText(val) {
+        if (!val) return;
+        var s = String(val);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(s).then(function () { toast("Copied: " + s); },
+            function () { toast("Copy failed", true); });
+        } else {
+          toast(s);
+        }
+      }
+
       function statusBadge(job, kind) {
         var st = String(job.status || kind || "");
         var cls = kind === "done" ? "done" : (kind === "failed" ? "failed" : "");
@@ -333,24 +388,43 @@
       function renderJobCard(job, kind, srvNow) {
         var parts = [];
         if (job.order_id) parts.push("<span>Order #" + escapeHtml(job.order_id) + "</span>");
-        if (job.found_username) parts.push("<span>@" + escapeHtml(job.found_username) + "</span>");
-        if (job.found_cid) parts.push("<span>CID: " + escapeHtml(job.found_cid) + "</span>");
+        if (job.found_username) {
+          parts.push('<span>@' + escapeHtml(job.found_username) +
+            ' <button type="button" class="copybtn" data-action="copy" data-copy="' +
+            escapeHtml(job.found_username) + '">copy</button></span>');
+        }
+        if (job.found_cid) {
+          parts.push('<span>CID: ' + escapeHtml(job.found_cid) +
+            ' <button type="button" class="copybtn" data-action="copy" data-copy="' +
+            escapeHtml(job.found_cid) + '">copy</button></span>');
+        }
         if (job.like_quantity) parts.push("<span>Likes: " + escapeHtml(job.like_quantity) + "</span>");
         if (job.like_order_id) parts.push("<span>Like Order #" + escapeHtml(job.like_order_id) + "</span>");
         if (job.updated_at) parts.push("<span>" + escapeHtml(job.updated_at) + "</span>");
+
+        var extras = "";
+        var fails = Number(job.scan_fails || 0);
+        if (fails > 0) extras += '<span class="badge fails">fails ' + fails + "/" + MAX_SCAN_FAILS + "</span>";
+        var tried = (job.tried_cids || []).length;
+        if (tried > 0) extras += '<span class="badge">tried ' + tried + "</span>";
+        var rounds = Number(job.wait_rounds || 0);
+        if (rounds > 0) extras += '<span class="badge">searches ' + rounds + "</span>";
 
         var killBtn = (kind === "active" || kind === "pending")
           ? '<button type="button" class="danger mini" data-action="killJob" data-nonce="' +
             escapeHtml(job.created_nonce) + '">Kill</button>'
           : "";
 
+        var cardCls = job.status === "ready_to_scan" ? "card ready" : "card";
+
         return (
-          '<div class="card">' +
+          '<div class="' + cardCls + '">' +
             '<div class="card-top">' +
               '<div class="url">' + escapeHtml(job.url) + "</div>" +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
                 statusBadge(job, kind) +
                 orderBadge(job) +
+                extras +
                 killBtn +
               "</div>" +
             "</div>" +
@@ -385,15 +459,28 @@
         });
       }
 
+      function renderHealth(h) {
+        var el = $("apifyPill");
+        if (!el) return;
+        var ok = Boolean(h && h.apify);
+        el.textContent = ok ? "APIFY: READY" : "APIFY: NO TOKEN";
+        el.className = "pill " + (ok ? "apify-ok" : "apify-bad");
+        el.title = ok ? "APIFY_TOKEN is set on the server" : "Set APIFY_TOKEN env variable on the server";
+      }
+
       function hydrateConfig(cfg) {
         var cp = cfg.comment_panel || {};
         var lp = cfg.like_panel || {};
+        var rp = cfg.reply_panel || {};
         $("cp_url").value = cp.api_url || "";
         $("cp_key").value = cp.api_key || "";
         $("cp_srv").value = cp.service_id || "";
         $("lp_url").value = lp.api_url || "";
         $("lp_key").value = lp.api_key || "";
         $("lp_srv").value = lp.service_id || "";
+        $("rp_url").value = rp.api_url || "";
+        $("rp_key").value = rp.api_key || "";
+        $("rp_srv").value = rp.service_id || "";
         $("like_link_param").value = cfg.like_link_param || "comment_id";
         $("like_username_param").value = cfg.like_username_param || "username";
         $("like_link_style").value = cfg.like_link_style === "query" ? "query" : "separate";
@@ -405,11 +492,15 @@
         if ($("batch_size")) $("batch_size").value = cfg.batch_size != null ? cfg.batch_size : 100;
         $("max_comments_scan").value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
         $("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 20;
+        $("status_poll_sec").value = cfg.status_poll_sec != null ? cfg.status_poll_sec : 30;
         $("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 15;
+        $("panel_status_poll_sec").value = cfg.panel_status_poll_sec != null ? cfg.panel_status_poll_sec : 12;
+        $("max_check_window_sec").value = cfg.max_check_window_sec != null ? cfg.max_check_window_sec : 600;
         $("max_wait_rounds").value = cfg.max_wait_rounds != null ? cfg.max_wait_rounds : 6;
+        $("delay_sec").value = cfg.delay_sec != null ? cfg.delay_sec : 3;
         $("auto_likes").value = String(Boolean(cfg.auto_likes));
-        var wfd = $("wait_for_delivery");
-        if (wfd) wfd.value = String(cfg.wait_for_delivery !== false);
+        $("allow_dom_cid_likes").value = String(cfg.allow_dom_cid_likes !== false);
+        $("auto_scan_when_done").value = String(Boolean(cfg.auto_scan_when_done));
         $("authors").value = (cfg.authors || []).join("\n");
         $("titles").value = (cfg.titles || []).join("\n");
         $("match_keywords").value = (cfg.match_keywords || []).join("\n");
@@ -436,11 +527,13 @@
         var failed = s.failed_jobs || [];
         var todayDone = (s.stats && Number(s.stats.done || 0)) || 0;
         var todayFailed = (s.stats && Number(s.stats.failed || 0)) || 0;
+        var readyCount = active.filter(function (j) { return j.status === "ready_to_scan"; }).length;
 
         setHtml("statsBar",
           '<div class="stat hi">Today done: <b>' + todayDone + "</b></div>" +
           '<div class="stat">Today failed: <b>' + todayFailed + "</b></div>" +
           '<div class="stat">Active: <b>' + active.length + "</b></div>" +
+          '<div class="stat ready">Ready to scan: <b>' + readyCount + "</b></div>" +
           '<div class="stat">Pending: <b>' + pending.length + "</b></div>" +
           '<div class="stat">Done total: <b>' + done.length + "</b></div>" +
           '<div class="stat">Failed total: <b>' + failed.length + "</b></div>");
@@ -479,6 +572,14 @@
         }
       }
 
+      async function refreshHealth() {
+        try {
+          renderHealth(await apiJson("/api/health"));
+        } catch (err) {
+          renderHealth(null);
+        }
+      }
+
       async function refreshBalances() {
         try {
           var d = await apiJson("/api/balances", { method: "POST" });
@@ -508,13 +609,17 @@
         } catch (err) { toast(err.message, true); }
       }
 
-      async function clearJobs() {
-        if (!confirm("Obrisati SVE aktivne i pending jobove?\n\nOrderi na panelu ostaju i dalje se dostavljaju, samo ih skripta više ne prati.")) return;
+      async function clearJobs(mode) {
+        var m = mode === "unsent" ? "unsent" : "all";
+        var msg = m === "unsent"
+          ? "Obrisati sve jobove bez poslanih komentara?\n\nOrderi koji su već poslani ostaju aktivni."
+          : "Obrisati SVE aktivne i pending jobove?\n\nOrderi na panelu ostaju i dalje se dostavljaju, samo ih skripta više ne prati.";
+        if (!confirm(msg)) return;
         try {
           var d = await apiJson("/api/clear_jobs", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode: "all" })
+            body: JSON.stringify({ mode: m })
           });
           toast("Cleared " + (d.cleared || 0) + " job(s)");
           refreshState();
@@ -559,7 +664,9 @@
       async function scanKeyword() {
         try {
           var d = await apiJson("/api/scan_now", { method: "POST" });
-          toast(d.triggered ? "Scanning video comments for " + d.triggered + " job(s) now" : "No active orders to scan");
+          toast(d.triggered
+            ? "Queued Apify batch scan for " + d.triggered + " job(s)"
+            : "No jobs ready for scan (need a sent order first)");
           refreshState();
         } catch (err) { toast(err.message, true); }
       }
@@ -601,6 +708,12 @@
             api_key: $("lp_key").value.trim(),
             service_id: $("lp_srv").value.trim()
           },
+          reply_panel: {
+            name: "Reply Panel",
+            api_url: $("rp_url").value.trim(),
+            api_key: $("rp_key").value.trim(),
+            service_id: $("rp_srv").value.trim()
+          },
           like_link_param: $("like_link_param").value.trim() || "comment_id",
           like_username_param: $("like_username_param").value.trim() || "username",
           like_link_style: $("like_link_style").value,
@@ -611,10 +724,15 @@
           moq: Number($("moq").value || 10),
           max_comments_scan: Number($("max_comments_scan").value || 100),
           wait_before_check_sec: Number($("wait_before_check_sec").value || 20),
+          status_poll_sec: Number($("status_poll_sec").value || 30),
           recheck_interval_sec: Number($("recheck_interval_sec").value || 15),
+          panel_status_poll_sec: Number($("panel_status_poll_sec").value || 12),
+          max_check_window_sec: Number($("max_check_window_sec").value || 600),
           max_wait_rounds: Number($("max_wait_rounds").value || 6),
+          delay_sec: Number($("delay_sec").value || 3),
           auto_likes: $("auto_likes").value === "true",
-          wait_for_delivery: !$("wait_for_delivery") || $("wait_for_delivery").value === "true",
+          allow_dom_cid_likes: $("allow_dom_cid_likes").value === "true",
+          auto_scan_when_done: $("auto_scan_when_done").value === "true",
           authors: linesToList("authors"),
           titles: linesToList("titles"),
           match_keywords: linesToList("match_keywords"),
@@ -635,7 +753,8 @@
 
       var ACTIONS = {
         submitJobs: submitJobs,
-        clearJobs: clearJobs,
+        clearJobs: function () { return clearJobs("all"); },
+        clearUnsent: function () { return clearJobs("unsent"); },
         killJob: killJob,
         checkComments: checkComments,
         scanKeyword: scanKeyword,
@@ -646,7 +765,9 @@
         resendFailed: resendFailed,
         saveConfig: saveConfig,
         refreshBalances: refreshBalances,
-        clearAlert: clearAlert
+        refreshHealth: refreshHealth,
+        clearAlert: clearAlert,
+        copy: function (el) { copyText(el.getAttribute("data-copy")); }
       };
 
       document.addEventListener("click", function (ev) {
@@ -681,13 +802,22 @@
       function startPolling() {
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(refreshState, 4000);
+        if (healthTimer) clearInterval(healthTimer);
+        healthTimer = setInterval(function () { if (!document.hidden) refreshHealth(); }, 20000);
       }
       document.addEventListener("visibilitychange", function () {
-        if (document.hidden) { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
-        else { refreshState(); startPolling(); }
+        if (document.hidden) {
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
+        } else {
+          refreshState();
+          refreshHealth();
+          startPolling();
+        }
       });
 
       refreshState();
+      refreshHealth();
       refreshBalances();
       startPolling();
       setInterval(tickEtas, 1000);
