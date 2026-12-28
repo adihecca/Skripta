@@ -28,6 +28,8 @@
     button.primary:hover { background: #1d4ed8; }
     button.warn { background: #3b2614; border-color: #7c4a1d; color: #fdba74; }
     button.danger { background: #3a1720; border-color: #7f2438; color: #fda4af; }
+    button.danger:hover { background: #4a1c28; }
+    button.mini { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
     .wrap { max-width: 1240px; margin: 18px auto; padding: 0 16px 40px; }
     .banner {
       display: none; margin: 12px 16px 0; padding: 10px 14px; border-radius: 8px;
@@ -60,6 +62,7 @@
     .meta { font-size: 12px; color: #9aa8be; display: flex; flex-wrap: wrap; gap: 8px; }
     .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e293b; color: #cbd5e1; }
     .badge.done { background: #143628; color: #6ee7b7; }
+    .badge.ready { background: #133b2e; color: #34d399; border: 1px solid #10b981; }
     .badge.order-done { background: #133b2e; color: #34d399; border: 1px solid #10b981; }
     .badge.order-wait { background: #372b14; color: #fcd34d; }
     .badge.wait { background: #372b14; color: #fcd34d; }
@@ -87,6 +90,7 @@
     <div class="actions">
       <button type="button" class="warn" id="btnCheckCommentsTop" data-action="checkComments">Check Comments</button>
       <button type="button" class="primary" id="btnScanKeywordTop" data-action="scanKeyword">Scan comments for keyword</button>
+      <button type="button" class="danger" id="btnClearJobsTop" data-action="clearJobs">Clear jobs</button>
       <button type="button" id="btnPause" data-action="togglePause">Pause / Resume</button>
       <button type="button" id="btnRefresh" data-action="refresh">Refresh</button>
     </div>
@@ -115,6 +119,7 @@
         <button type="button" class="primary" id="btnSubmitJobs" data-action="submitJobs">Send Comments &amp; Queue</button>
         <button type="button" class="warn" id="btnCheckComments" data-action="checkComments">Check Comments</button>
         <button type="button" id="btnScanKeyword" data-action="scanKeyword">Scan comments for keyword</button>
+        <button type="button" class="danger" id="btnClearJobs" data-action="clearJobs">Clear jobs</button>
       </div>
       <h3 style="margin-top:18px;">Active Jobs</h3>
       <div id="activeJobs"></div>
@@ -171,6 +176,7 @@
         <div><label>Likes Min</label><input id="likes_min" type="number" /></div>
         <div><label>Likes Max</label><input id="likes_max" type="number" /></div>
         <div><label>MOQ Comments</label><input id="moq" type="number" /></div>
+        <div><label>Batch Size (max active jobs)</label><input id="batch_size" type="number" /></div>
         <div><label>Max Comments Scan (Apify)</label><input id="max_comments_scan" type="number" /></div>
         <div><label>Wait Before First Check (sec)</label><input id="wait_before_check_sec" type="number" /></div>
         <div><label>Recheck Interval (sec)</label><input id="recheck_interval_sec" type="number" /></div>
@@ -224,7 +230,9 @@
         queued: "queued",
         pending: "pending",
         sending_comments: "sending comments",
+        waiting_for_order: "waiting for order",
         waiting_for_comments: "waiting for comments",
+        ready_to_scan: "ready to scan",
         scanning: "scanning comments",
         liking: "sending like order",
         done: "done",
@@ -295,7 +303,8 @@
       function statusBadge(job, kind) {
         var st = String(job.status || kind || "");
         var cls = kind === "done" ? "done" : (kind === "failed" ? "failed" : "");
-        if (st === "waiting_for_comments") cls = "wait";
+        if (st === "waiting_for_order" || st === "waiting_for_comments") cls = "wait";
+        if (st === "ready_to_scan") cls = "ready";
         if (st === "scanning" || st === "sending_comments" || st === "liking") cls = "scan";
         var label = STATUS_LABELS[st] || st;
         return '<span class="badge ' + cls + '">' + escapeHtml(label) + "</span>";
@@ -315,7 +324,7 @@
         var done = Number(job.order_delivered || 0);
         var eta = Math.round(Number(job.next_check_at || 0) - srvNow);
         var html = '<div class="progress">Delivered ' + done + "/" + total;
-        if (eta > 0 && (job.status === "waiting_for_comments" || job.status === "scanning")) {
+        if (eta > 0 && job.status === "waiting_for_order") {
           html += ' · <span data-eta="' + escapeHtml(job.next_check_at) + '">next check in ' + eta + "s</span>";
         }
         return html + "</div>";
@@ -329,13 +338,20 @@
         if (job.like_quantity) parts.push("<span>Likes: " + escapeHtml(job.like_quantity) + "</span>");
         if (job.like_order_id) parts.push("<span>Like Order #" + escapeHtml(job.like_order_id) + "</span>");
         if (job.updated_at) parts.push("<span>" + escapeHtml(job.updated_at) + "</span>");
+
+        var killBtn = (kind === "active" || kind === "pending")
+          ? '<button type="button" class="danger mini" data-action="killJob" data-nonce="' +
+            escapeHtml(job.created_nonce) + '">Kill</button>'
+          : "";
+
         return (
           '<div class="card">' +
             '<div class="card-top">' +
               '<div class="url">' + escapeHtml(job.url) + "</div>" +
-              '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
                 statusBadge(job, kind) +
                 orderBadge(job) +
+                killBtn +
               "</div>" +
             "</div>" +
             '<div class="meta">' + parts.join("") + "</div>" +
@@ -386,6 +402,7 @@
         $("likes_min").value = cfg.likes_min != null ? cfg.likes_min : 300;
         $("likes_max").value = cfg.likes_max != null ? cfg.likes_max : 1100;
         $("moq").value = cfg.moq != null ? cfg.moq : 10;
+        if ($("batch_size")) $("batch_size").value = cfg.batch_size != null ? cfg.batch_size : 100;
         $("max_comments_scan").value = cfg.max_comments_scan != null ? cfg.max_comments_scan : 100;
         $("wait_before_check_sec").value = cfg.wait_before_check_sec != null ? cfg.wait_before_check_sec : 20;
         $("recheck_interval_sec").value = cfg.recheck_interval_sec != null ? cfg.recheck_interval_sec : 15;
@@ -491,6 +508,33 @@
         } catch (err) { toast(err.message, true); }
       }
 
+      async function clearJobs() {
+        if (!confirm("Obrisati SVE aktivne i pending jobove?\n\nOrderi na panelu ostaju i dalje se dostavljaju, samo ih skripta više ne prati.")) return;
+        try {
+          var d = await apiJson("/api/clear_jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: "all" })
+          });
+          toast("Cleared " + (d.cleared || 0) + " job(s)");
+          refreshState();
+        } catch (err) { toast(err.message, true); }
+      }
+
+      async function killJob(el) {
+        var nonce = el ? el.getAttribute("data-nonce") : "";
+        if (!nonce) return;
+        try {
+          await apiJson("/api/kill_job", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ nonce: nonce })
+          });
+          toast("Job killed");
+          refreshState();
+        } catch (err) { toast(err.message, true); }
+      }
+
       async function checkComments() {
         try {
           var d = await apiJson("/api/check_orders", {
@@ -505,7 +549,7 @@
             var bits = ids.map(function (id) {
               return "#" + id + " " + (d.checked[id] || "?") + " (" + (d.progress[id] || "?") + " delivered)";
             });
-            toast("Status: " + bits.join(", ") + " — scan queued");
+            toast("Status: " + bits.join(", "));
           }
           if ((d.errors || []).length) toast(d.errors.join("; "), true);
           refreshState();
@@ -577,6 +621,7 @@
           comment_pool: linesToList("comment_pool"),
           reply_pool: linesToList("reply_pool")
         };
+        if ($("batch_size")) payload.batch_size = Number($("batch_size").value || 100);
         try {
           await apiJson("/api/config", {
             method: "POST",
@@ -590,6 +635,8 @@
 
       var ACTIONS = {
         submitJobs: submitJobs,
+        clearJobs: clearJobs,
+        killJob: killJob,
         checkComments: checkComments,
         scanKeyword: scanKeyword,
         togglePause: togglePause,
@@ -614,7 +661,7 @@
         var fn = ACTIONS[actEl.getAttribute("data-action")];
         if (!fn) return;
         ev.preventDefault();
-        fn();
+        fn(actEl);
       });
 
       document.addEventListener("keydown", function (ev) {
