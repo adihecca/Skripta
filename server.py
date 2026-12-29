@@ -26,7 +26,7 @@ STATE_VERSION = 2
 DEFAULT_BATCH_SIZE = 100
 MAX_BATCH_SIZE = 500
 MAX_SCAN_FAILS = 4
-MIN_MOQ = 10
+MIN_MOQ = 5
 MAX_MOQ = 200
 DEFAULT_MAX_COMMENTS_SCAN = 100
 PARK_SEC = 86400
@@ -101,7 +101,7 @@ DEFAULT_STATE = {
         "panel_status_poll_sec": 12,
         "max_check_window_sec": 600,
         "batch_size": DEFAULT_BATCH_SIZE,
-        "moq": 10,
+        "moq": 5,
         "likes_min": 300,
         "likes_max": 1100,
         "delay_sec": 3,
