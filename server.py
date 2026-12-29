@@ -40,7 +40,7 @@ FUNDS_HINTS = (
     "low balance", "no funds", "not enough money", "balance is not enough", "no balance",
 )
 
-APIFY_ACTOR_ID = os.environ.get("APIFY_ACTOR_ID", "clockworks~tiktok-comments-scraper").strip()
+APIFY_ACTOR_ID = os.environ.get("APIFY_ACTOR_ID", "serpdata~tiktok-comments-scraper").strip().replace("/", "~")
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "").strip()
 
 NUMERIC_KEYS = {
@@ -350,16 +350,20 @@ def compute_like_quantity(cfg: dict) -> tuple[int, str]:
 
 
 def fetch_comments_batch_via_apify(video_urls: list[str], max_comments: int = 100) -> dict[str, list[dict]]:
-    """Jedan Apify poziv za više videa odjednom — vraća mapu po video_id i normalizovanom URL-u."""
+    """SerpData TikTok Comments Scraper (serpdata~tiktok-comments-scraper) batch poziv."""
     token = os.environ.get("APIFY_TOKEN", APIFY_TOKEN).strip()
     if not token:
         raise RuntimeError("Missing APIFY_TOKEN env variable on Railway")
-    actor = os.environ.get("APIFY_ACTOR_ID", APIFY_ACTOR_ID).strip()
+    actor = (
+        os.environ.get("APIFY_ACTOR_ID", APIFY_ACTOR_ID)
+        .strip()
+        .replace("/", "~")
+        or "serpdata~tiktok-comments-scraper"
+    )
     endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?token={token}"
     payload = {
-        "postURLs": video_urls,
-        "commentsPerPost": max(10, min(500, int(max_comments or 100))),
-        "maxRepliesPerComment": 0,
+        "videos": video_urls,
+        "maxComments": max(10, min(500, int(max_comments or 100))),
     }
     resp = HTTP.post(endpoint, json=payload, timeout=300)
     if resp.status_code in (402, 403):
@@ -374,14 +378,28 @@ def fetch_comments_batch_via_apify(video_urls: list[str], max_comments: int = 10
     for item in data:
         if not isinstance(item, dict) or item.get("errorCode"):
             continue
+        user_obj = item.get("user") if isinstance(item.get("user"), dict) else {}
         comment = {
-            "cid": str(item.get("cid") or "").strip(),
-            "text": str(item.get("text") or ""),
-            "likes": parse_count(item.get("diggCount")),
-            "replies": parse_count(item.get("replyCommentTotal")),
-            "username": str(item.get("uniqueId") or item.get("author") or "").strip().lstrip("@"),
+            "cid": str(item.get("cid") or item.get("commentId") or item.get("id") or "").strip(),
+            "text": str(item.get("text") or item.get("comment") or item.get("content") or ""),
+            "likes": parse_count(item.get("diggCount") or item.get("likes") or item.get("likeCount")),
+            "replies": parse_count(item.get("replyCommentTotal") or item.get("repliesCount") or item.get("replies")),
+            "username": str(
+                item.get("uniqueId")
+                or item.get("author")
+                or item.get("username")
+                or user_obj.get("uniqueId")
+                or user_obj.get("username")
+                or ""
+            ).strip().lstrip("@"),
         }
-        vurl = str(item.get("videoWebUrl") or item.get("submittedVideoUrl") or item.get("input") or "")
+        vurl = str(
+            item.get("videoWebUrl")
+            or item.get("submittedVideoUrl")
+            or item.get("videoUrl")
+            or item.get("input")
+            or ""
+        )
         vid = str(item.get("awemeId") or item.get("videoId") or _extract_video_id(vurl) or "").strip()
         keys = set()
         if vid:
@@ -390,6 +408,11 @@ def fetch_comments_batch_via_apify(video_urls: list[str], max_comments: int = 10
             keys.add(f"url:{_norm_url(vurl)}")
         if item.get("submittedVideoUrl"):
             keys.add(f"url:{_norm_url(str(item.get('submittedVideoUrl')))}")
+        if not keys and len(video_urls) == 1:
+            single_vid = _extract_video_id(video_urls[0])
+            if single_vid:
+                keys.add(f"id:{single_vid}")
+            keys.add(f"url:{_norm_url(video_urls[0])}")
         for k in keys:
             grouped.setdefault(k, []).append(comment)
     return grouped
@@ -621,6 +644,7 @@ def _process_matched_comments(job: dict, all_comments: list[dict], cfg: dict):
 def process_scan_batch(jobs: list[dict]):
     """Skenira do 30 videa u jednom Apify pozivu, pa paralelno šalje lajkove."""
     nonces = [j.get("created_nonce") for j in jobs]
+    handed_off = False
     try:
         with lock:
             cfg = copy.deepcopy(state["config"])
@@ -628,7 +652,7 @@ def process_scan_batch(jobs: list[dict]):
         for j in jobs:
             rounds = int(j.get("wait_rounds") or 0) + 1
             _set_job(j, wait_rounds=rounds, last_scan_at=now_str(),
-                     note=f"Batch scanning {len(jobs)} video(s) via Apify (search {rounds})…")
+                     note=f"Batch scanning {len(jobs)} video(s) via SerpData Apify (search {rounds})…")
 
         add_log(f"Apify batch scan started for {len(urls)} video(s)…", True)
         grouped = fetch_comments_batch_via_apify(urls, int(cfg.get("max_comments_scan") or 100))
@@ -653,9 +677,10 @@ def process_scan_batch(jobs: list[dict]):
 
         for j in jobs:
             executor.submit(_finish_one, j)
+        handed_off = True
         return
     except ApifyLimitError as exc:
-        msg = f"Apify limit dostignut (HTTP 403/402): povećaj limit ili zamijeni APIFY_TOKEN na Railwayu."
+        msg = "Apify limit dostignut (HTTP 403/402): povećaj limit ili zamijeni APIFY_TOKEN na Railwayu."
         _set_alert(msg)
         add_log(f"APIFY LIMIT: {exc}", True)
         for j in jobs:
@@ -671,15 +696,10 @@ def process_scan_batch(jobs: list[dict]):
             else:
                 _park(j, "ready_to_scan", f"Batch error ({fails}/{MAX_SCAN_FAILS}): {str(exc)[:100]}")
     finally:
-        # Oslobodi nonces ako nije otišlo u _finish_one
-        with lock:
-            for n in nonces:
-                if n in in_flight:
-                    # ako je već u _finish_one, ono će osloboditi; ovdje oslobađamo samo kod greške
-                    pass
-    with lock:
-        for n in nonces:
-            in_flight.discard(n)
+        if not handed_off:
+            with lock:
+                for n in nonces:
+                    in_flight.discard(n)
 
 
 def process_non_scan_job(job: dict):
@@ -689,7 +709,6 @@ def process_non_scan_job(job: dict):
             cfg = copy.deepcopy(state["config"])
         url = job["url"]
 
-        # ---------- 1) POŠALJI KOMENTARE ----------
         if not job.get("order_id"):
             cp = cfg["comment_panel"]
             if not cp.get("api_url") or not cp.get("api_key") or not cp.get("service_id"):
@@ -726,7 +745,6 @@ def process_non_scan_job(job: dict):
             add_log(f"Sent {len(comments)} comments to {url} (order #{job['order_id']})", True)
             return
 
-        # ---------- 2) PRATI STATUS ----------
         try:
             tops_status = refresh_order_status(job, cfg)
         except Exception as exc:
