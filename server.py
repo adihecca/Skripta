@@ -29,6 +29,7 @@ MAX_SCAN_FAILS = 4
 MIN_MOQ = 5
 MAX_MOQ = 200
 DEFAULT_MAX_COMMENTS_SCAN = 100
+MAX_COMMENTS_SCAN_CAP = 1000
 PARK_SEC = 86400
 APIFY_BATCH_SIZE = int(os.environ.get("APIFY_BATCH_SIZE", "30"))
 MAX_WORKERS = int(os.environ.get("MAX_WORKERS", "6"))
@@ -155,7 +156,11 @@ def _is_done(status: str) -> bool:
 
 def _extract_video_id(url: str) -> str:
     m = re.search(r"/(?:video|photo)/(\d+)", url or "")
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"\d{6,25}", (url or "").strip()):
+        return url.strip()
+    return ""
 
 
 def _norm_url(url: str) -> str:
@@ -323,6 +328,7 @@ def match_comments(all_comments: list[dict], title_var: str = "", sent_comments:
     if sent_comments:
         pools.append({_norm_text(s)[:40] for s in sent_comments if len(_norm_text(s)) >= 10})
 
+    has_phrases = any(pools)
     for phrases in pools:
         if not phrases:
             continue
@@ -330,6 +336,9 @@ def match_comments(all_comments: list[dict], title_var: str = "", sent_comments:
                 if c.get("cid") and any(p in _norm_text(c.get("text") or "") for p in phrases)]
         if hits:
             return hits
+    if not has_phrases:
+        # Bez ijedne fraze za match (npr. "just search" bez keywords) -> svi komentari su kandidati.
+        return [c for c in all_comments if c.get("cid")]
     return []
 
 
@@ -349,8 +358,22 @@ def compute_like_quantity(cfg: dict) -> tuple[int, str]:
     return qty, f"range={lo}-{hi}"
 
 
+def _apify_input_value(url: str) -> str:
+    """Actor prima link ili goli video ID; photo postove šaljemo kao ID."""
+    if "/photo/" in (url or ""):
+        vid = _extract_video_id(url)
+        if vid:
+            return vid
+    return url
+
+
 def fetch_comments_batch_via_apify(video_urls: list[str], max_comments: int = 100) -> dict[str, list[dict]]:
-    """SerpData TikTok Comments Scraper (serpdata~tiktok-comments-scraper) batch poziv."""
+    """SerpData TikTok Comments Scraper (serpdata~tiktok-comments-scraper).
+
+    Input:  videos[], maxCommentsPerVideo
+    Output: 1 dataset item po videu, komentari u item["comments"]
+    -> ovdje se flattenira i grupira po video ID-u i po URL-u.
+    """
     token = os.environ.get("APIFY_TOKEN", APIFY_TOKEN).strip()
     if not token:
         raise RuntimeError("Missing APIFY_TOKEN env variable on Railway")
@@ -360,61 +383,108 @@ def fetch_comments_batch_via_apify(video_urls: list[str], max_comments: int = 10
         .replace("/", "~")
         or "serpdata~tiktok-comments-scraper"
     )
-    endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?token={token}"
+    limit = max(10, min(10000, int(max_comments or 100)))
+    endpoint = (
+        f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
+        f"?token={token}&unwind=comments&clean=true&format=json"
+    )
     payload = {
-        "videos": video_urls,
-        "maxComments": max(10, min(500, int(max_comments or 100))),
+        "videos": [_apify_input_value(u) for u in video_urls],
+        "maxCommentsPerVideo": limit,
     }
     resp = HTTP.post(endpoint, json=payload, timeout=300)
     if resp.status_code in (402, 403):
         raise ApifyLimitError(f"Apify HTTP {resp.status_code}: {resp.text[:200]}")
     if resp.status_code >= 400:
         raise RuntimeError(f"Apify HTTP {resp.status_code}: {resp.text[:200]}")
-    data = resp.json()
+
+    try:
+        data = resp.json()
+    except Exception:
+        raise RuntimeError(f"Apify non-JSON ({resp.status_code}): {resp.text[:200]}")
+    if isinstance(data, dict):
+        err = data.get("error")
+        msg = err.get("message") if isinstance(err, dict) else (str(err) if err else "")
+        raise RuntimeError(f"Apify error: {(msg or str(data))[:200]}")
     if not isinstance(data, list):
-        return {}
+        raise RuntimeError(f"Apify unexpected payload: {str(data)[:200]}")
+
+    add_log(f"Apify raw items: {len(data)} (limit {limit}/video)")
+
+    # mapa id/url -> originalni URL posla, da se rezultat vrati pravom jobu
+    by_id: dict[str, str] = {}
+    by_url: dict[str, str] = {}
+    for u in video_urls:
+        vid = _extract_video_id(u)
+        if vid:
+            by_id[vid] = u
+        by_url[_norm_url(u)] = u
 
     grouped: dict[str, list[dict]] = {}
+    err_items = 0
     for item in data:
-        if not isinstance(item, dict) or item.get("errorCode"):
+        if not isinstance(item, dict):
             continue
-        user_obj = item.get("user") if isinstance(item.get("user"), dict) else {}
-        comment = {
-            "cid": str(item.get("cid") or item.get("commentId") or item.get("id") or "").strip(),
-            "text": str(item.get("text") or item.get("comment") or item.get("content") or ""),
-            "likes": parse_count(item.get("diggCount") or item.get("likes") or item.get("likeCount")),
-            "replies": parse_count(item.get("replyCommentTotal") or item.get("repliesCount") or item.get("replies")),
-            "username": str(
-                item.get("uniqueId")
-                or item.get("author")
-                or item.get("username")
-                or user_obj.get("uniqueId")
-                or user_obj.get("username")
-                or ""
-            ).strip().lstrip("@"),
-        }
-        vurl = str(
-            item.get("videoWebUrl")
+        if item.get("errorCode"):
+            err_items += 1
+            continue
+        wrapper_vid = str(item.get("videoId") or item.get("awemeId") or "").strip()
+        wrapper_url = str(
+            item.get("input")
+            or item.get("videoWebUrl")
             or item.get("submittedVideoUrl")
             or item.get("videoUrl")
-            or item.get("input")
             or ""
-        )
-        vid = str(item.get("awemeId") or item.get("videoId") or _extract_video_id(vurl) or "").strip()
-        keys = set()
-        if vid:
-            keys.add(f"id:{vid}")
-        if vurl:
-            keys.add(f"url:{_norm_url(vurl)}")
-        if item.get("submittedVideoUrl"):
-            keys.add(f"url:{_norm_url(str(item.get('submittedVideoUrl')))}")
-        if not keys and len(video_urls) == 1:
-            single_vid = _extract_video_id(video_urls[0])
-            if single_vid:
-                keys.add(f"id:{single_vid}")
-            keys.add(f"url:{_norm_url(video_urls[0])}")
-        for k in keys:
-            grouped.setdefault(k, []).append(comment)
+        ).strip()
+        inner = item.get("comments") if isinstance(item.get("comments"), list) else [item]
+
+        for c in inner:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("cid") or c.get("id") or c.get("commentId") or "").strip()
+            if not cid:
+                continue
+            au = c.get("author") if isinstance(c.get("author"), dict) else {}
+            uo = c.get("user") if isinstance(c.get("user"), dict) else {}
+            comment = {
+                "cid": cid,
+                "text": str(c.get("text") or c.get("comment") or c.get("content") or ""),
+                "likes": parse_count(c.get("likes") or c.get("diggCount") or c.get("likeCount")),
+                "replies": parse_count(c.get("replies") or c.get("replyCommentTotal") or c.get("repliesCount")),
+                "username": str(
+                    au.get("username")
+                    or uo.get("uniqueId")
+                    or c.get("uniqueId")
+                    or c.get("username")
+                    or ""
+                ).strip().lstrip("@"),
+            }
+            vid = str(c.get("videoId") or c.get("awemeId") or wrapper_vid or "").strip()
+            vurl = wrapper_url or str(c.get("input") or "")
+
+            keys = set()
+            if vid:
+                keys.add(f"id:{vid}")
+                if vid in by_id:
+                    keys.add(f"url:{_norm_url(by_id[vid])}")
+            if vurl:
+                digits = re.sub(r"\D", "", vurl)
+                if digits:
+                    keys.add(f"id:{digits}")
+                if vurl.startswith("http"):
+                    keys.add(f"url:{_norm_url(vurl)}")
+            if not keys and len(video_urls) == 1:
+                single_vid = _extract_video_id(video_urls[0])
+                if single_vid:
+                    keys.add(f"id:{single_vid}")
+                keys.add(f"url:{_norm_url(video_urls[0])}")
+            for k in keys:
+                grouped.setdefault(k, []).append(comment)
+
+    if err_items:
+        add_log(f"Apify vratio {err_items} error item(a)")
+    if not grouped:
+        add_log("Apify nije vratio nijedan komentar (prazan dataset / photo post / limit)")
     return grouped
 
 
@@ -550,23 +620,32 @@ def _park(job: dict, status: str, note: str):
         save_state_unlocked()
 
 
+def _is_direct(job: dict) -> bool:
+    return bool(job.get("skip_comments")) and not job.get("order_id")
+
+
 def _process_matched_comments(job: dict, all_comments: list[dict], cfg: dict):
     url = job["url"]
     matched = match_comments(all_comments, job.get("title_variant", ""), job.get("sent_comments"))
 
     if not matched:
-        _park(job, "ready_to_scan",
-              f"No keyword comment found in {len(all_comments)} scanned. "
-              "Buy/verify replies, then Search comments again.")
+        note = f"No keyword comment found in {len(all_comments)} scanned."
+        if _is_direct(job):
+            _move_job(job, "failed_jobs", "failed", note)
+        else:
+            _park(job, "ready_to_scan",
+                  note + " Buy/verify replies, then Search comments again.")
         add_log(f"NO MATCH on {url}: scanned {len(all_comments)} comments", True)
         return
 
     tried = set(job.get("tried_cids") or [])
     fresh = [c for c in matched if c.get("cid") not in tried]
     if not fresh:
-        _park(job, "ready_to_scan",
-              f"Keyword matched {len(matched)} comment(s) but all were already tried. "
-              "Wait for new replies, then Search comments again.")
+        note = f"Matched {len(matched)} comment(s) but all were already tried."
+        if _is_direct(job):
+            _move_job(job, "failed_jobs", "failed", note)
+        else:
+            _park(job, "ready_to_scan", note + " Wait for new replies, then Search comments again.")
         add_log(f"All matched comments already tried on {url}", True)
         return
 
@@ -582,13 +661,19 @@ def _process_matched_comments(job: dict, all_comments: list[dict], cfg: dict):
 
     if not cfg.get("auto_likes"):
         _move_job(job, "done_jobs", "done",
-                  f"Matched cid={top.get('cid')} @{top.get('username') or '?'} replies={top.get('replies', 0)} (auto_likes off)")
+                  f"Matched cid={top.get('cid')} @{top.get('username') or '?'} "
+                  f"replies={top.get('replies', 0)} likes={top.get('likes', 0)} "
+                  f"text=\"{top.get('text', '')[:80]}\" (auto_likes off)")
         return
 
     qty, qty_reason = compute_like_quantity(cfg)
     lp = cfg["like_panel"]
     if not lp.get("api_url") or not lp.get("api_key") or not lp.get("service_id"):
-        _park(job, "ready_to_scan", f"Found {len(fresh)} keyword comment(s), missing Like Panel config.")
+        note = f"Found {len(fresh)} keyword comment(s), missing Like Panel config."
+        if _is_direct(job):
+            _move_job(job, "failed_jobs", "failed", note)
+        else:
+            _park(job, "ready_to_scan", note)
         return
 
     last_status = ""
@@ -635,14 +720,16 @@ def _process_matched_comments(job: dict, all_comments: list[dict], cfg: dict):
 
         add_log(f"Canceled by panel for cid={cid} @{uname or '?'}, trying next comment", True)
 
-    _park(job, "ready_to_scan",
-          f"All {len(candidates)} like attempt(s) rejected (last: {last_status}). "
-          "Hit Search comments again for other candidates.")
+    note = f"All {len(candidates)} like attempt(s) rejected (last: {last_status})."
+    if _is_direct(job):
+        _move_job(job, "failed_jobs", "failed", note)
+    else:
+        _park(job, "ready_to_scan", note + " Hit Search comments again for other candidates.")
     add_log(f"All like attempts rejected on {url}", True)
 
 
 def process_scan_batch(jobs: list[dict]):
-    """Skenira do 30 videa u jednom Apify pozivu, pa paralelno šalje lajkove."""
+    """Skenira do 30 videa u jednom Apify pozivu, pa paralelno obrađuje rezultate."""
     nonces = [j.get("created_nonce") for j in jobs]
     handed_off = False
     try:
@@ -670,7 +757,10 @@ def process_scan_batch(jobs: list[dict]):
                 _process_matched_comments(job, comments, cfg)
             except Exception as exc:
                 add_log(f"ERROR matching/liking {job['url']}: {exc}", True)
-                _park(job, "ready_to_scan", f"Error: {str(exc)[:120]} — hit Search comments to retry")
+                if _is_direct(job):
+                    _move_job(job, "failed_jobs", "failed", f"Error: {str(exc)[:150]}")
+                else:
+                    _park(job, "ready_to_scan", f"Error: {str(exc)[:120]} — hit Search comments to retry")
             finally:
                 with lock:
                     in_flight.discard(n)
@@ -684,14 +774,17 @@ def process_scan_batch(jobs: list[dict]):
         _set_alert(msg)
         add_log(f"APIFY LIMIT: {exc}", True)
         for j in jobs:
-            _park(j, "ready_to_scan", "Apify monthly limit exceeded — dopuni Apify pa klikni Search comments.")
+            if _is_direct(j):
+                _move_job(j, "failed_jobs", "failed", "Apify limit — dopuni Apify pa pokreni scan ponovo.")
+            else:
+                _park(j, "ready_to_scan", "Apify monthly limit exceeded — dopuni Apify pa klikni Search comments.")
     except Exception as exc:
         add_log(f"Apify batch ERROR: {exc}", True)
         for j in jobs:
             fails = int(j.get("scan_fails") or 0) + 1
             with lock:
                 j["scan_fails"] = fails
-            if fails >= MAX_SCAN_FAILS:
+            if fails >= MAX_SCAN_FAILS or _is_direct(j):
                 _move_job(j, "failed_jobs", "failed", str(exc)[:180])
             else:
                 _park(j, "ready_to_scan", f"Batch error ({fails}/{MAX_SCAN_FAILS}): {str(exc)[:100]}")
@@ -708,6 +801,11 @@ def process_non_scan_job(job: dict):
         with lock:
             cfg = copy.deepcopy(state["config"])
         url = job["url"]
+
+        if _is_direct(job):
+            # Direct scan: nema slanja komentara, ide ravno u Apify batch.
+            _set_job(job, status="scanning", next_check_at=0, note="Queued for direct Apify scan…")
+            return
 
         if not job.get("order_id"):
             cp = cfg["comment_panel"]
@@ -850,6 +948,7 @@ def _new_job(url: str, extra: dict, cfg: dict) -> dict:
         "order_total": 0,
         "order_delivered": 0,
         "delivery_known": False,
+        "skip_comments": bool(extra.get("skip_comments")),
         "comment_service": str(extra.get("comment_service") or cfg["comment_panel"].get("service_id") or "").strip(),
         "like_service": str(extra.get("like_service") or cfg["like_panel"].get("service_id") or "").strip(),
         "created_nonce": f"{time.time():.6f}_{random.randint(100000, 999999)}",
@@ -1013,7 +1112,7 @@ def api_config():
         cfg["batch_size"] = max(1, min(MAX_BATCH_SIZE, int(cfg.get("batch_size") or DEFAULT_BATCH_SIZE)))
         cfg["likes_min"] = max(10, int(cfg.get("likes_min") or 300))
         cfg["likes_max"] = max(cfg["likes_min"], int(cfg.get("likes_max") or 1100))
-        cfg["max_comments_scan"] = max(10, min(500, int(cfg.get("max_comments_scan") or 100)))
+        cfg["max_comments_scan"] = max(10, min(MAX_COMMENTS_SCAN_CAP, int(cfg.get("max_comments_scan") or 100)))
         cfg["max_wait_rounds"] = max(1, int(cfg.get("max_wait_rounds") or 6))
         cfg["status_poll_sec"] = max(10, int(cfg.get("status_poll_sec") or 30))
         cfg["recheck_interval_sec"] = max(5, int(cfg.get("recheck_interval_sec") or 15))
@@ -1029,6 +1128,51 @@ def api_submit_jobs():
     data = request.get_json(silent=True) or {}
     raw_links = data.get("links") or data.get("urls") or data.get("text") or []
     added = _enqueue_links(raw_links, data)
+    return jsonify({"ok": True, "added": added})
+
+
+@app.route("/api/scan_links", methods=["POST"])
+@app.route("/api/search_only", methods=["POST"])
+def api_scan_links():
+    """Samo skeniraj komentare — bez slanja komentara preko comment panela.
+
+    Body: {"links": "..."}  -> dodaje nove poslove u direct scan
+    Body: {}                -> gura sve postojeće poslove bez ordera u scan
+    """
+    data = request.get_json(silent=True) or {}
+    raw = data.get("links") or data.get("urls") or data.get("text") or []
+    if isinstance(raw, str):
+        links = [l.strip() for l in raw.splitlines() if l.strip()]
+    else:
+        links = [str(l).strip() for l in raw if str(l).strip()]
+
+    if not links:
+        n = 0
+        with lock:
+            for j in state["active_jobs"]:
+                if j.get("status") in ("ready_to_scan", "queued", "pending") and not j.get("order_id"):
+                    j["status"] = "scanning"
+                    j["scan_fails"] = 0
+                    j["next_check_at"] = 0
+                    j["note"] = "Direct scan queued…"
+                    n += 1
+            save_state_unlocked()
+        add_log(f"Direct scan queued for {n} existing job(s)", True)
+        return jsonify({"ok": True, "queued": n})
+
+    added = 0
+    with lock:
+        cfg = state["config"]
+        for url in links:
+            if not url.startswith("http"):
+                continue
+            job = _new_job(url, {"skip_comments": True}, cfg)
+            job["status"] = "scanning"
+            job["note"] = "Direct scan (no comments sent)…"
+            state["active_jobs"].append(job)
+            added += 1
+        save_state_unlocked()
+    add_log(f"Direct scan queued for {added} link(s)", True)
     return jsonify({"ok": True, "added": added})
 
 
@@ -1068,7 +1212,7 @@ def api_scan_now():
     with lock:
         count = 0
         for j in state["active_jobs"]:
-            if not j.get("order_id"):
+            if not j.get("order_id") and not j.get("skip_comments"):
                 continue
             if j.get("status") in ("scanning", "liking", "sending_comments"):
                 continue
@@ -1100,7 +1244,7 @@ def api_clear_jobs():
     mode = str(data.get("mode") or "all").lower()
     with lock:
         if mode == "unsent":
-            keep = [j for j in state["active_jobs"] if j.get("order_id")]
+            keep = [j for j in state["active_jobs"] if j.get("order_id") or j.get("skip_comments")]
             killed = len(state["active_jobs"]) - len(keep) + len(state["pending_queue"])
             state["active_jobs"] = keep
         else:
@@ -1151,7 +1295,15 @@ def api_resend_failed():
         state["failed_jobs"] = []
         requeued = 0
         for j in failed:
-            if j.get("order_id"):
+            if j.get("skip_comments"):
+                j["status"] = "scanning"
+                j["scan_fails"] = 0
+                j["next_check_at"] = 0
+                j["note"] = "Requeued direct scan."
+                j["updated_at"] = now_str()
+                state["active_jobs"].append(j)
+                requeued += 1
+            elif j.get("order_id"):
                 j["status"] = "ready_to_scan"
                 j["scan_fails"] = 0
                 j["next_check_at"] = time.time() + PARK_SEC
