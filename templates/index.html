@@ -75,6 +75,7 @@
     .badge.scan { background: #172554; color: #93c5fd; border: 1px solid #3b82f6; }
     .badge.failed { background: #3d1822; color: #fda4af; }
     .badge.fails { background: #3a1720; color: #fda4af; }
+    .badge.direct { background: #1c2b1e; color: #a7f3d0; border: 1px solid #0f5132; }
     .progress { font-size: 12px; color: #fcd34d; }
     .logs {
       background: #090c11; border: 1px solid #1e2636; border-radius: 10px;
@@ -135,12 +136,21 @@
         <button type="button" id="btnScanKeyword" data-action="scanKeyword">Scan comments for keyword</button>
       </div>
       <div class="row">
+        <button type="button" class="primary" id="btnScanOnly" data-action="scanOnly">Just search comments (no comments sent)</button>
+        <button type="button" id="btnScanReady" data-action="scanReady">Scan all ready jobs</button>
+      </div>
+      <div class="row">
         <button type="button" class="danger" id="btnClearUnsent" data-action="clearUnsent">Clear unsent only</button>
         <button type="button" class="danger" id="btnClearJobs" data-action="clearJobs">Clear all jobs</button>
       </div>
       <div class="hint">
         Flow: comments go out first → order is watched → when the order is done (or you toggle auto scan) hit
         <b>Scan comments for keyword</b>. Apify skenira do 30 videa u jednom pozivu; na match se šalje lajk order.
+      </div>
+      <div class="hint">
+        <b>Just search comments</b> preskače comment panel: linkovi iz textarea idu ravno u Apify scan. Ako je
+        <i>Auto Likes</i> isključen, posao završi u Done sa nađenim CID-om i usernameom; ako je uključen, odmah se šalje lajk order.
+        U ovom modu matching radi samo preko <i>Match Keywords</i> (nema poslanih komentara za fallback).
       </div>
 
       <h3 style="margin-top:18px;">Active Jobs</h3>
@@ -207,7 +217,7 @@
         <div><label>Likes Max</label><input id="likes_max" type="number" /></div>
         <div><label>MOQ Comments (10–200)</label><input id="moq" type="number" /></div>
         <div><label>Batch Size (max active jobs, 1–500)</label><input id="batch_size" type="number" /></div>
-        <div><label>Max Comments Scan (Apify, 10–500)</label><input id="max_comments_scan" type="number" /></div>
+        <div><label>Max Comments Scan (Apify, 10–1000)</label><input id="max_comments_scan" type="number" /></div>
         <div><label>Wait Before First Check (sec)</label><input id="wait_before_check_sec" type="number" /></div>
         <div><label>Status Poll (sec)</label><input id="status_poll_sec" type="number" /></div>
         <div><label>Recheck Interval (sec)</label><input id="recheck_interval_sec" type="number" /></div>
@@ -241,7 +251,7 @@
         <div><label>Titles ({TITLE})</label><textarea id="titles" placeholder="Add book or product title"></textarea></div>
         <div><label>Match Keywords</label><textarea id="match_keywords" placeholder="Add keyword"></textarea></div>
       </div>
-      <div class="hint">Ako je Match Keywords prazan, koriste se Titles + Authors + poslani komentari kao fallback.</div>
+      <div class="hint">Ako je Match Keywords prazan, koriste se Titles + Authors + poslani komentari kao fallback. U "just search" modu bez keywords uzimaju se svi komentari kao kandidati.</div>
 
       <h3 style="margin-top:16px;">Spintax Pools (one per line)</h3>
       <div class="grid">
@@ -403,6 +413,7 @@
         if (job.updated_at) parts.push("<span>" + escapeHtml(job.updated_at) + "</span>");
 
         var extras = "";
+        if (job.skip_comments && !job.order_id) extras += '<span class="badge direct">direct scan</span>';
         var fails = Number(job.scan_fails || 0);
         if (fails > 0) extras += '<span class="badge fails">fails ' + fails + "/" + MAX_SCAN_FAILS + "</span>";
         var tried = (job.tried_cids || []).length;
@@ -528,12 +539,14 @@
         var todayDone = (s.stats && Number(s.stats.done || 0)) || 0;
         var todayFailed = (s.stats && Number(s.stats.failed || 0)) || 0;
         var readyCount = active.filter(function (j) { return j.status === "ready_to_scan"; }).length;
+        var directCount = active.filter(function (j) { return j.skip_comments && !j.order_id; }).length;
 
         setHtml("statsBar",
           '<div class="stat hi">Today done: <b>' + todayDone + "</b></div>" +
           '<div class="stat">Today failed: <b>' + todayFailed + "</b></div>" +
           '<div class="stat">Active: <b>' + active.length + "</b></div>" +
           '<div class="stat ready">Ready to scan: <b>' + readyCount + "</b></div>" +
+          '<div class="stat">Direct scans: <b>' + directCount + "</b></div>" +
           '<div class="stat">Pending: <b>' + pending.length + "</b></div>" +
           '<div class="stat">Done total: <b>' + done.length + "</b></div>" +
           '<div class="stat">Failed total: <b>' + failed.length + "</b></div>");
@@ -605,6 +618,33 @@
           });
           $("linksInput").value = "";
           toast("Added " + d.added + " job(s)");
+          refreshState();
+        } catch (err) { toast(err.message, true); }
+      }
+
+      async function scanOnly() {
+        var links = linesToList("linksInput");
+        if (!links.length) return toast("Paste at least one TikTok link", true);
+        try {
+          var d = await apiJson("/api/scan_links", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ links: links })
+          });
+          $("linksInput").value = "";
+          toast("Direct scan queued: " + (d.added || 0) + " link(s)");
+          refreshState();
+        } catch (err) { toast(err.message, true); }
+      }
+
+      async function scanReady() {
+        try {
+          var d = await apiJson("/api/scan_links", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+          toast(d.queued ? "Queued " + d.queued + " ready job(s)" : "No ready jobs without an order");
           refreshState();
         } catch (err) { toast(err.message, true); }
       }
@@ -753,6 +793,8 @@
 
       var ACTIONS = {
         submitJobs: submitJobs,
+        scanOnly: scanOnly,
+        scanReady: scanReady,
         clearJobs: function () { return clearJobs("all"); },
         clearUnsent: function () { return clearJobs("unsent"); },
         killJob: killJob,
